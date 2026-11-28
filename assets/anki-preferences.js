@@ -100,6 +100,10 @@
     root.classList.toggle('anki-pref-hide-audio', !p.showAudioButtons);
     root.classList.toggle('anki-pref-hide-intervals', !p.showNextReviewTime);
     root.classList.toggle('anki-pref-hide-remaining', !p.showRemainingCount);
+
+    if (typeof window.__ANKI_RESTART_AUTO_BACKUP_TIMER__ === 'function') {
+      window.__ANKI_RESTART_AUTO_BACKUP_TIMER__();
+    }
   }
 
   // Apply saved preferences on load (after DOM ready so body exists)
@@ -183,7 +187,15 @@
         );
       }
 
-      function chk(key, label) {
+      function chk(key, label, disabledNote) {
+        if (disabledNote) {
+          return (
+            '<label style="display:flex;align-items:center;gap:8px;font-size:13px;color:' + muted + ';margin:6px 0;opacity:0.65;cursor:not-allowed;user-select:none;">' +
+              '<input type="checkbox" disabled style="width:15px;height:15px;cursor:not-allowed;" />' +
+              '<span>' + label + ' <em style="font-size:11px;font-style:normal;">(' + disabledNote + ')</em></span>' +
+            '</label>'
+          );
+        }
         return (
           '<label style="display:flex;align-items:center;gap:8px;font-size:13px;color:' + text + ';margin:6px 0;cursor:pointer;user-select:none;">' +
             '<input type="checkbox" data-pref-chk="' + key + '" ' + (prefs[key] ? 'checked' : '') + ' style="width:15px;height:15px;accent-color:' + accent + ';cursor:pointer;" />' +
@@ -214,16 +226,15 @@
                 '<option value="en" ' + (prefs.language === 'en' ? 'selected' : '') + '>English</option>' +
               '</select>'
             ) +
-            row('視訊驅動程式',
-              '<select data-pref-sel="videoDriver" style="' + inputStyle + '">' +
-                '<option value="Direct3D (預設)" ' + (prefs.videoDriver === 'Direct3D (預設)' ? 'selected' : '') + '>Direct3D (預設)</option>' +
-                '<option value="WebGL / 瀏覽器硬體加速" ' + (prefs.videoDriver === 'WebGL / 瀏覽器硬體加速' ? 'selected' : '') + '>WebGL / 瀏覽器硬體加速</option>' +
+            row('視訊驅動程式 <span style="font-size:11px;color:' + muted + ';">(桌面版專屬)</span>',
+              '<select disabled style="' + inputStyle + ';opacity:0.6;cursor:not-allowed;">' +
+                '<option>由瀏覽器引擎管理（網頁版未套用）</option>' +
               '</select>'
             )
           ) +
           fieldset('更新',
-            chk('checkAppUpdate', '檢查程式更新') +
-            chk('checkAddonUpdate', '檢查附加元件更新')
+            chk('checkAppUpdate', '檢查程式更新', '由瀏覽器 Service Worker 自動管理') +
+            chk('checkAddonUpdate', '檢查附加元件更新', '桌面版 Python 外掛專屬')
           ) +
           fieldset('使用者介面',
             row('佈景主題',
@@ -260,9 +271,9 @@
               chk('showRemainingCount', '顯示剩餘卡片數量') +
               chk('showNextReviewTime', '在回答按鈕上顯示下次複習時間') +
               chk('spaceEnterAnswers', '使用空白鍵/Enter 鍵回答卡片') +
-              chk('generateLatex', '產生 LaTeX 影像（安全風險）')
+              chk('generateLatex', '產生 LaTeX 影像檔', '網頁版已改用內建離線 KaTeX 即時渲染')
             ) +
-            fieldset('回答按鍵',
+            fieldset('回答按鍵（即時套用於複習頁）',
               row('重來', '<input type="text" maxlength="4" data-pref-txt="keyAgain" value="' + esc(prefs.keyAgain) + '" style="' + inputStyle + '" />') +
               row('困難', '<input type="text" maxlength="4" data-pref-txt="keyHard" value="' + esc(prefs.keyHard) + '" style="' + inputStyle + '" />') +
               row('良好', '<input type="text" maxlength="4" data-pref-txt="keyGood" value="' + esc(prefs.keyGood) + '" style="' + inputStyle + '" />') +
@@ -272,8 +283,8 @@
       } else if (activeTab === 'editing') {
         bodyHtml =
           fieldset('編輯',
-            chk('pasteImagesAsPng', '將剪貼板影像轉換為 PNG 格式') +
-            chk('stripHtmlOnPaste', '自動清除文字格式（按住 Shift 鍵來保留格式）') +
+            chk('pasteImagesAsPng', '將剪貼板影像轉換為 PNG 格式', '桌面版專屬，網頁版未套用') +
+            chk('stripHtmlOnPaste', '自動清除文字格式', '桌面版專屬，網頁版未套用') +
             row('預設牌組',
               '<select data-pref-sel="defaultDeckBehavior" style="' + inputStyle + '">' +
                 '<option value="current" ' + (prefs.defaultDeckBehavior === 'current' ? 'selected' : '') + '>新增筆記時，預設加入當前牌組</option>' +
@@ -281,38 +292,44 @@
               '</select>'
             )
           ) +
-          fieldset('瀏覽',
-            row('預設搜尋條件', '<input type="text" placeholder="例如「deck:current」" data-pref-txt="defaultSearchText" value="' + esc(prefs.defaultSearchText) + '" style="' + inputStyle + '" />') +
-            chk('ignoreAccents', '搜尋時忽略字母的變音符號（速度較慢）')
+          fieldset('瀏覽（即時套用於卡片瀏覽器）',
+            row('預設搜尋條件', '<input type="text" placeholder="例如「deck:current」或「is:due」" data-pref-txt="defaultSearchText" value="' + esc(prefs.defaultSearchText) + '" style="' + inputStyle + '" />') +
+            chk('ignoreAccents', '搜尋時忽略字母的變音符號（如 café 符合 cafe）')
           );
       } else if (activeTab === 'network') {
         bodyHtml =
-          fieldset('同步',
-            chk('syncAudioImages', '同步音訊與影像') +
-            chk('autoSyncOnProfile', '打開/關閉設定檔時自動同步') +
-            chk('periodicMediaSync', '定期同步媒體') +
-            chk('forceOneWaySync', '下次同步時，強制單向更動') +
+          fieldset('Google Drive 同步預設',
+            chk('syncAudioImages', 'Google Drive 同步時預設勾選同步音訊與影像') +
+            chk('autoSyncOnProfile', '打開/關閉設定檔時自動同步', '網頁版需由使用者主動觸發 OAuth，未自動背景同步') +
+            chk('periodicMediaSync', '背景定期同步媒體', '桌面版專屬，網頁版未套用') +
+            chk('forceOneWaySync', '下次同步時強制單向更動', '請直接於 Google Drive 同步視窗點選上傳/下載覆蓋') +
             row('網路逾時（秒）', '<input type="number" min="10" max="600" data-pref-num="networkTimeout" value="' + esc(prefs.networkTimeout) + '" style="' + inputStyle + '" />')
           ) +
-          fieldset('AnkiWeb 帳號',
-            '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px;">' +
-              '<span style="color:' + muted + ';">本機離線 PWA 模式（透過 .apkg 匯入／匯出同步）</span>' +
-              '<button type="button" id="anki-pref-open-profiles" style="padding:4px 12px;font-size:12px;border-radius:5px;border:1px solid ' + border + ';background:' + bgBtn + ';color:' + text + ';cursor:pointer;">切換設定檔</button>' +
+          fieldset('雲端同步與設定檔',
+            '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px;flex-wrap:wrap;">' +
+              '<span style="color:' + muted + ';">個人 Google Drive 同步與 .apkg / .colpkg 離線交換（不連線 AnkiWeb）</span>' +
+              '<div style="display:flex;gap:6px;">' +
+                '<button type="button" id="anki-pref-open-gdrive" style="padding:4px 12px;font-size:12px;border-radius:5px;border:1px solid ' + accent + ';background:' + bgBtn + ';color:' + text + ';cursor:pointer;">Google Drive 同步</button>' +
+                '<button type="button" id="anki-pref-open-profiles" style="padding:4px 12px;font-size:12px;border-radius:5px;border:1px solid ' + border + ';background:' + bgBtn + ';color:' + text + ';cursor:pointer;">切換設定檔</button>' +
+              '</div>' +
             '</div>'
           ) +
-          row('自託管同步伺服器', '<input type="text" placeholder="供進階使用者使用 — 請參閱使用手冊" data-pref-txt="selfHostedSyncUrl" value="' + esc(prefs.selfHostedSyncUrl) + '" style="' + inputStyle + '" />');
+          row('自託管 Anki 同步伺服器 <span style="font-size:11px;color:' + muted + ';">(桌面版專屬)</span>', '<input type="text" disabled placeholder="網頁版不支援自託管 AnkiWeb 協議伺服器" style="' + inputStyle + ';opacity:0.6;cursor:not-allowed;" />');
       } else if (activeTab === 'backups') {
         bodyHtml =
-          fieldset('備份',
-            '<p style="margin:0 0 10px;font-size:12px;color:' + muted + ';">Anki 會定期備份你的集合。網頁版資料儲存於瀏覽器 IndexedDB，建議定期手動匯出 .apkg 備份。</p>' +
+          fieldset('本機輪替自動備份（儲存於獨立 IndexedDB）',
+            '<p style="margin:0 0 10px;font-size:12px;color:' + muted + ';">系統會依下方設定定期建立本機自動快照並依每日／每週／每月策略自動輪替，亦於 Google Drive 同步、資料庫修復或 FSRS 重新排程前自動備份。</p>' +
             row('自動備份間隔（分鐘）：', '<input type="number" min="5" max="1440" data-pref-num="autoBackupInterval" value="' + esc(prefs.autoBackupInterval) + '" style="' + inputStyle + '" />') +
-            row('每日保留備份數量：', '<input type="number" min="0" max="50" data-pref-num="dailyBackups" value="' + esc(prefs.dailyBackups) + '" style="' + inputStyle + '" />') +
+            row('每日保留備份數量：', '<input type="number" min="1" max="50" data-pref-num="dailyBackups" value="' + esc(prefs.dailyBackups) + '" style="' + inputStyle + '" />') +
             row('每週保留備份數量：', '<input type="number" min="0" max="50" data-pref-num="weeklyBackups" value="' + esc(prefs.weeklyBackups) + '" style="' + inputStyle + '" />') +
             row('每月保留備份數量：', '<input type="number" min="0" max="50" data-pref-num="monthlyBackups" value="' + esc(prefs.monthlyBackups) + '" style="' + inputStyle + '" />') +
-            '<p style="margin:10px 0 0;font-size:12px;color:' + muted + ';">你可以透過「檔案」&gt;「切換設定檔」管理多組獨立使用者資料庫。</p>'
+            '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">' +
+              '<button type="button" id="anki-pref-open-backups" style="padding:6px 12px;font-size:12px;border-radius:5px;border:1px solid ' + accent + ';background:' + bgBtn + ';color:' + text + ';cursor:pointer;">檢視自動備份歷史與還原</button>' +
+              '<button type="button" id="anki-pref-open-export" style="padding:6px 12px;font-size:12px;border-radius:5px;border:1px solid ' + border + ';background:' + bgBtn + ';color:' + text + ';cursor:pointer;">匯出 .colpkg / .apkg / .txt</button>' +
+            '</div>'
           ) +
           fieldset('附註',
-            '<p style="margin:0;font-size:12px;color:' + muted + ';">清除瀏覽器網站資料會一併移除本機 IndexedDB，請定期透過「匯出備份」下載完整 .apkg。</p>'
+            '<p style="margin:0;font-size:12px;color:' + muted + ';">清除瀏覽器網站資料會一併移除本機 IndexedDB，建議定期下載完整備份檔或使用 Google Drive 同步。</p>'
           );
       } else if (activeTab === 'thirdparty') {
         bodyHtml =
@@ -326,15 +343,15 @@
       } else if (activeTab === 'experimental') {
         bodyHtml =
           '<div style="border:1px solid #9a6700;background:' + (isDark ? 'rgba(154,103,0,0.18)' : '#fff8c5') + ';color:' + (isDark ? '#f2cc60' : '#7a5200') + ';border-radius:6px;padding:12px 14px;margin-bottom:14px;font-size:13px;">' +
-            '<div style="font-weight:700;margin-bottom:4px;">⚠ Experimental Features</div>' +
-            '<div>These features may change, break, or be removed without notice, use at your own risk.</div>' +
+            '<div style="font-weight:700;margin-bottom:4px;">⚠ 桌面版實驗功能說明</div>' +
+            '<div>以下選項屬於桌面版 Anki 內部實驗開關，本網頁版已採用專屬 React 介面，故此處為唯讀參考。</div>' +
           '</div>' +
-          '<div style="border:1px solid ' + border + ';background:' + bgPanel + ';border-radius:6px;padding:14px;max-width:360px;">' +
+          '<div style="border:1px solid ' + border + ';background:' + bgPanel + ';border-radius:6px;padding:14px;max-width:420px;opacity:0.65;">' +
             '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">' +
-              '<strong style="font-size:13px;">Svelte note editor</strong>' +
-              '<input type="checkbox" data-pref-chk="svelteNoteEditor" ' + (prefs.svelteNoteEditor ? 'checked' : '') + ' style="width:16px;height:16px;accent-color:' + accent + ';cursor:pointer;" />' +
+              '<strong style="font-size:13px;">Svelte note editor（桌面版專屬，網頁版未套用）</strong>' +
+              '<input type="checkbox" disabled style="width:16px;height:16px;cursor:not-allowed;" />' +
             '</div>' +
-            '<p style="margin:0;font-size:12px;color:' + muted + ';line-height:1.5;">Replaces the legacy editor with a new Svelte-based implementation. May affect addon compatibility.</p>' +
+            '<p style="margin:0;font-size:12px;color:' + muted + ';line-height:1.5;">此為 Anki Desktop Qt 編輯器實驗選項，不適用於本 PWA 網頁版。</p>' +
           '</div>';
       }
 
@@ -421,6 +438,27 @@
           if (window.__ANKI_OPEN_PROFILES__) window.__ANKI_OPEN_PROFILES__();
         };
       }
+      var openGdriveBtn = overlay.querySelector('#anki-pref-open-gdrive');
+      if (openGdriveBtn) {
+        openGdriveBtn.onclick = function () {
+          overlay.remove();
+          if (window.__ANKI_OPEN_GDRIVE_SYNC__) window.__ANKI_OPEN_GDRIVE_SYNC__();
+        };
+      }
+      var openBackupsBtn = overlay.querySelector('#anki-pref-open-backups');
+      if (openBackupsBtn) {
+        openBackupsBtn.onclick = function () {
+          overlay.remove();
+          if (window.__ANKI_OPEN_PERSISTENCE__) window.__ANKI_OPEN_PERSISTENCE__();
+        };
+      }
+      var openExportBtn = overlay.querySelector('#anki-pref-open-export');
+      if (openExportBtn) {
+        openExportBtn.onclick = function () {
+          overlay.remove();
+          if (window.__ANKI_OPEN_EXPORT_TOOLS__) window.__ANKI_OPEN_EXPORT_TOOLS__();
+        };
+      }
 
       var closeA = overlay.querySelector('#anki-prefs-x');
       var closeB = overlay.querySelector('#anki-prefs-close');
@@ -445,11 +483,36 @@
 
   window.__ANKI_OPEN_PREFS__ = openPreferencesModal;
 
-  // Global Ctrl+P shortcut (official Anki Preferences shortcut)
+  // Global Ctrl+P shortcut (official Anki Preferences shortcut) & custom review rating keys
   window.addEventListener('keydown', function (e) {
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'P' || e.key === 'p')) {
       e.preventDefault();
       openPreferencesModal();
+      return;
+    }
+    var tag = e.target && e.target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!window.__ANKI_REVIEW_CTX__ || !window.__ANKI_REVIEW_CTX__.isAnswer) return;
+
+    var p = window.__ANKI_PREFS__ || DEFAULTS;
+    var k = String(e.key || '').toLowerCase();
+    // Only intercept custom non-default keys (1/2/3/4 are already handled natively by Reviewer)
+    var mapping = [
+      { key: String(p.keyAgain || '1').toLowerCase(), def: '1', sel: '.anki-native-rate-btn.rate-again' },
+      { key: String(p.keyHard || '2').toLowerCase(), def: '2', sel: '.anki-native-rate-btn.rate-hard' },
+      { key: String(p.keyGood || '3').toLowerCase(), def: '3', sel: '.anki-native-rate-btn.rate-good' },
+      { key: String(p.keyEasy || '4').toLowerCase(), def: '4', sel: '.anki-native-rate-btn.rate-easy' }
+    ];
+    for (var i = 0; i < mapping.length; i++) {
+      if (mapping[i].key && mapping[i].key !== mapping[i].def && k === mapping[i].key) {
+        var btn = document.querySelector(mapping[i].sel);
+        if (btn) {
+          e.preventDefault();
+          btn.click();
+          return;
+        }
+      }
     }
   });
 })();

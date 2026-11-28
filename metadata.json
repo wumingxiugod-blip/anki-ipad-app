@@ -1,0 +1,5 @@
+{
+  "name": "Anki for iPad",
+  "description": "Anki-compatible spaced repetition flashcard app for iPad with .apkg support",
+  "requestFramePermissions": []
+}

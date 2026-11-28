@@ -170,7 +170,14 @@
     var rows = ctx.rows || [];
 
     if (menuId === 'edit') {
-      addItem('復原更新筆記', 'Ctrl+Z', function () { toast('已記錄最近編輯狀態'); });
+      addItem('復原變更', 'Ctrl+Z', function () {
+        if (typeof window.__ANKI_UNDO__ === 'function') window.__ANKI_UNDO__(ctx.reload);
+        else toast('復原引擎尚未就緒');
+      });
+      addItem('重做變更', 'Ctrl+Shift+Z', function () {
+        if (typeof window.__ANKI_REDO__ === 'function') window.__ANKI_REDO__(ctx.reload);
+        else toast('重做引擎尚未就緒');
+      });
       addSep();
       addItem('選取第一張卡片', 'Home', function () { if (rows[0] && ctx.selectRow) ctx.selectRow(rows[0].card.id); });
       addItem('選取最後一張卡片', 'End', function () { if (rows.length && ctx.selectRow) ctx.selectRow(rows[rows.length - 1].card.id); });
@@ -364,7 +371,9 @@
     }, 10);
   }
 
-  window.__ANKI_OPEN_BROWSER_MENU__ = openBrowserMenu;
+  if (typeof window !== 'undefined') {
+    window.__ANKI_OPEN_BROWSER_MENU__ = openBrowserMenu;
+  }
 
   // =========================================================================
   // OFFICIAL BROWSER PREVIEW WINDOW (預覽: 重播音訊 / 僅背面 / < / >)
@@ -384,26 +393,27 @@
     var side = 'front'; // 'front' | 'back'
 
     var c = theme();
+    var isNarrow = window.innerWidth <= 640;
     var ov = document.createElement('div');
     ov.id = 'anki-preview-modal';
-    ov.style.cssText = 'position:fixed;inset:0;z-index:10020;background:rgba(0,0,0,0.62);display:flex;align-items:center;justify-content:center;padding:16px;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang TC","Microsoft JhengHei",sans-serif;';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:10020;background:rgba(0,0,0,0.62);display:flex;align-items:center;justify-content:center;padding:' + (isNarrow ? '8px' : '16px') + ';font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang TC","Microsoft JhengHei",sans-serif;';
 
     var win = document.createElement('div');
-    win.style.cssText = 'width:100%;max-width:860px;height:82vh;background:' + (document.documentElement.classList.contains('dark') ? '#0f172a' : '#f8fafc') + ';color:' + c.text + ';border:1px solid ' + c.border + ';border-radius:8px;box-shadow:0 20px 52px rgba(0,0,0,0.5);display:flex;flex-direction:column;overflow:hidden;';
+    win.style.cssText = 'width:100%;max-width:860px;height:' + (isNarrow ? '90vh' : '82vh') + ';background:' + (document.documentElement.classList.contains('dark') ? '#0f172a' : '#f8fafc') + ';color:' + c.text + ';border:1px solid ' + c.border + ';border-radius:8px;box-shadow:0 20px 52px rgba(0,0,0,0.5);display:flex;flex-direction:column;overflow:hidden;';
 
     win.innerHTML =
-      '<div style="padding:8px 14px;background:' + (document.documentElement.classList.contains('dark') ? '#242424' : '#e6e6e6') + ';border-bottom:1px solid ' + c.border + ';display:flex;align-items:center;justify-content:space-between;flex-shrink:0;">' +
-        '<span id="pv-title" style="font-size:13px;font-weight:600;">預覽</span>' +
-        '<button type="button" id="pv-x" style="border:none;background:transparent;color:' + c.muted + ';font-size:15px;cursor:pointer;padding:2px 6px;">✕</button>' +
+      '<div style="padding:10px 14px;background:' + (document.documentElement.classList.contains('dark') ? '#242424' : '#e6e6e6') + ';border-bottom:1px solid ' + c.border + ';display:flex;align-items:center;justify-content:space-between;flex-shrink:0;">' +
+        '<span id="pv-title" style="font-size:14px;font-weight:600;">預覽</span>' +
+        '<button type="button" id="pv-x" style="border:none;background:transparent;color:' + c.muted + ';font-size:16px;cursor:pointer;padding:4px 8px;">✕</button>' +
       '</div>' +
-      '<div id="pv-stage" style="flex:1;min-height:0;overflow-y:auto;padding:24px;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;-webkit-overflow-scrolling:touch;"></div>' +
-      '<div style="padding:8px 14px;background:' + (document.documentElement.classList.contains('dark') ? '#262626' : '#ebebeb') + ';border-top:1px solid ' + c.border + ';display:flex;align-items:center;justify-content:space-between;gap:10px;flex-shrink:0;">' +
+      '<div id="pv-stage" style="flex:1;min-height:0;overflow-y:auto;padding:' + (isNarrow ? '16px 14px' : '24px') + ';display:flex;flex-direction:column;align-items:center;justify-content:flex-start;-webkit-overflow-scrolling:touch;"></div>' +
+      '<div style="padding:8px 12px;background:' + (document.documentElement.classList.contains('dark') ? '#262626' : '#ebebeb') + ';border-top:1px solid ' + c.border + ';display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;flex-shrink:0;">' +
         '<span id="pv-pos" style="font-size:12px;color:' + c.muted + ';"></span>' +
-        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
-          '<button type="button" id="pv-audio" style="padding:5px 14px;font-size:12px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">重播音訊</button>' +
+        '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+          '<button type="button" id="pv-audio" style="padding:6px 12px;font-size:12px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">重播音訊</button>' +
           '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:' + c.text + ';cursor:pointer;user-select:none;margin:0 4px;"><input type="checkbox" id="pv-backonly" style="accent-color:' + c.accent + ';" /><span>僅背面</span></label>' +
-          '<button type="button" id="pv-prev" style="min-width:56px;padding:5px 12px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">&lt;</button>' +
-          '<button type="button" id="pv-next" style="min-width:56px;padding:5px 12px;font-size:13px;border-radius:5px;border:1.5px solid ' + c.accent + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">&gt;</button>' +
+          '<button type="button" id="pv-prev" style="min-width:52px;padding:6px 12px;font-size:14px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">&lt;</button>' +
+          '<button type="button" id="pv-next" style="min-width:52px;padding:6px 12px;font-size:14px;border-radius:5px;border:1.5px solid ' + c.accent + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">&gt;</button>' +
         '</div>' +
       '</div>';
 
@@ -501,5 +511,169 @@
     renderCard();
   }
 
+  // =========================================================================
+  // MOBILE CARD BROWSER RESPONSIVE CONTROLLER (Single-Pane Tabs on <= 900px)
+  // =========================================================================
+  var MOBILE_BROWSER_PANES = ['sidebar', 'list', 'editor'];
+
+  function resolveMobileBrowserPane(pane) {
+    return MOBILE_BROWSER_PANES.indexOf(pane) >= 0 ? pane : 'list';
+  }
+
+  function shouldAutoSwitchToListAfterFilter(prevSearch, nextSearch, clickedChevron) {
+    if (clickedChevron) return false;
+    return String(prevSearch || '') !== String(nextSearch || '');
+  }
+
+  function enhanceMobileCardBrowser() {
+    var filterInput = document.querySelector('input[placeholder="側邊欄篩選器"]');
+    if (!filterInput) return;
+    var aside = filterInput.closest('aside');
+    if (!aside) return;
+    var split = aside.parentElement;
+    if (!split) return;
+    var root = split.parentElement;
+    if (!root) return;
+
+    var topBar = root.children[0];
+    var panes = Array.from(split.children);
+    var resizer = panes[1];
+    var listPane = panes[2];
+    var editorPane = panes[3];
+    if (!topBar || !listPane || !editorPane) return;
+
+    root.setAttribute('data-anki-browser', 'true');
+    if (!root.getAttribute('data-mobile-pane')) {
+      root.setAttribute('data-mobile-pane', 'list');
+    }
+    topBar.setAttribute('data-anki-browser-topbar', 'true');
+    split.setAttribute('data-anki-browser-split', 'true');
+    aside.setAttribute('data-anki-pane', 'sidebar');
+    if (resizer) resizer.setAttribute('data-anki-pane', 'resizer');
+    listPane.setAttribute('data-anki-pane', 'list');
+    editorPane.setAttribute('data-anki-pane', 'editor');
+
+    function setMobilePane(nextPane) {
+      var p = resolveMobileBrowserPane(nextPane);
+      root.setAttribute('data-mobile-pane', p);
+      var tabs = root.querySelectorAll('.anki-mobile-browser-tabs button[data-pane]');
+      tabs.forEach(function (b) {
+        var active = b.getAttribute('data-pane') === p;
+        b.setAttribute('data-active', active ? 'true' : 'false');
+        b.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      var qb = root.querySelector('.anki-mobile-browser-quickbar');
+      if (qb) {
+        var backBtn = qb.querySelector('[data-action="back-list"]');
+        var editBtn = qb.querySelector('[data-action="open-editor"]');
+        var filterBtn = qb.querySelector('[data-action="open-filter"]');
+        if (backBtn) backBtn.style.display = p === 'list' ? 'none' : 'inline-flex';
+        if (editBtn) editBtn.style.display = p === 'editor' ? 'none' : 'inline-flex';
+        if (filterBtn) filterBtn.style.display = p === 'sidebar' ? 'none' : 'inline-flex';
+      }
+    }
+
+    // Append tab switcher & bottom quickbar at END of root so React child indices are untouched
+    if (!root.querySelector('.anki-mobile-browser-tabs')) {
+      var tabBar = document.createElement('div');
+      tabBar.className = 'anki-mobile-browser-tabs';
+      tabBar.setAttribute('role', 'tablist');
+      tabBar.setAttribute('aria-label', '卡片瀏覽器分頁');
+      tabBar.innerHTML =
+        '<button type="button" role="tab" data-pane="sidebar" data-active="false" aria-selected="false">篩選條件</button>' +
+        '<button type="button" role="tab" data-pane="list" data-active="true" aria-selected="true">卡片清單</button>' +
+        '<button type="button" role="tab" data-pane="editor" data-active="false" aria-selected="false">編輯卡片</button>';
+      tabBar.addEventListener('click', function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('button[data-pane]') : null;
+        if (!btn) return;
+        setMobilePane(btn.getAttribute('data-pane'));
+      });
+      root.appendChild(tabBar);
+    }
+
+    if (!root.querySelector('.anki-mobile-browser-quickbar')) {
+      var quickBar = document.createElement('div');
+      quickBar.className = 'anki-mobile-browser-quickbar';
+      quickBar.innerHTML =
+        '<button type="button" data-action="back-list">← 返回清單</button>' +
+        '<button type="button" data-action="open-filter">篩選牌組 / 標籤</button>' +
+        '<button type="button" data-action="open-preview">預覽卡片</button>' +
+        '<button type="button" data-action="open-editor" class="is-primary">編輯此卡</button>';
+      quickBar.addEventListener('click', function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('button[data-action]') : null;
+        if (!btn) return;
+        var act = btn.getAttribute('data-action');
+        if (act === 'back-list') setMobilePane('list');
+        else if (act === 'open-filter') setMobilePane('sidebar');
+        else if (act === 'open-editor') setMobilePane('editor');
+        else if (act === 'open-preview') {
+          var previewBtn = topBar.querySelector('button[title*="預覽"]') ||
+            Array.from(topBar.querySelectorAll('button')).find(function (b) { return (b.textContent || '').trim() === '預覽'; });
+          if (previewBtn) previewBtn.click();
+        }
+      });
+      root.appendChild(quickBar);
+      setMobilePane(root.getAttribute('data-mobile-pane') || 'list');
+    }
+
+    // Bind sidebar filter click -> auto-switch back to list on mobile when search query updates
+    if (!aside._ankiMobileFilterBound) {
+      aside._ankiMobileFilterBound = true;
+      aside.addEventListener('click', function (ev) {
+        if (window.innerWidth > 900) return;
+        var target = ev.target;
+        if (!target || target.tagName === 'INPUT') return;
+        var text = (target.textContent || '').trim();
+        var clickedChevron = text === '▼' || text === '▶';
+        var searchInp = listPane.querySelector('input[placeholder*="搜尋卡片"]');
+        var prevVal = searchInp ? searchInp.value : '';
+        setTimeout(function () {
+          var nextVal = searchInp ? searchInp.value : '';
+          if (shouldAutoSwitchToListAfterFilter(prevVal, nextVal, clickedChevron)) {
+            setMobilePane('list');
+          }
+        }, 45);
+      });
+    }
+
+    // Bind double-click on card list row -> jump straight to editor on mobile
+    if (!listPane._ankiMobileRowBound) {
+      listPane._ankiMobileRowBound = true;
+      listPane.addEventListener('dblclick', function (ev) {
+        if (window.innerWidth > 900) return;
+        var row = ev.target && ev.target.closest ? ev.target.closest('.grid.grid-cols-12') : null;
+        if (row && !row.classList.contains('font-semibold')) {
+          setMobilePane('editor');
+        }
+      });
+    }
+  }
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+      MOBILE_BROWSER_PANES: MOBILE_BROWSER_PANES,
+      resolveMobileBrowserPane: resolveMobileBrowserPane,
+      shouldAutoSwitchToListAfterFilter: shouldAutoSwitchToListAfterFilter
+    };
+    return;
+  }
+
   window.__ANKI_OPEN_PREVIEW__ = openPreviewDialog;
+  window.__ANKI_ENHANCE_MOBILE_BROWSER__ = enhanceMobileCardBrowser;
+
+  if (typeof document !== 'undefined') {
+    var startObserver = function () {
+      enhanceMobileCardBrowser();
+      var obs = new MutationObserver(function () {
+        enhanceMobileCardBrowser();
+      });
+      if (document.body) obs.observe(document.body, { childList: true, subtree: true });
+    };
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', startObserver);
+    } else {
+      startObserver();
+    }
+  }
 })();
+

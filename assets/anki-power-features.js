@@ -158,7 +158,11 @@
       sec('FSRS 記憶演算法 (Free Spaced Repetition Scheduler)',
         chk('fsrsEnabled', '啟用 FSRS 演算法（建議搭配 <1d 學習步驟）', opts.fsrsEnabled) +
         row('目標記憶保留率 (Desired Retention %)', '<input type="number" min="70" max="97" data-do-num="fsrsRetention" value="' + opts.fsrsRetention + '" style="' + inp + '" />') +
-        row('最大間隔（天）', '<input type="number" min="1" max="36500" data-do-num="maxInterval" value="' + opts.maxInterval + '" style="' + inp + '" />')
+        row('最大間隔（天）', '<input type="number" min="1" max="36500" data-do-num="maxInterval" value="' + opts.maxInterval + '" style="' + inp + '" />') +
+        '<div style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+          '<span style="font-size:12px;color:' + c.muted + ';">個人化 19 項權重與 revlog 匯出</span>' +
+          '<button type="button" id="do-open-fsrs-opt" style="padding:5px 12px;font-size:12px;font-weight:600;border-radius:5px;border:1px solid ' + c.accent + ';background:rgba(47,101,214,0.14);color:' + c.text + ';cursor:pointer;">⚡ 優化 FSRS 參數 / 匯出入權重</button>' +
+        '</div>'
       ) +
       sec('顯示順序與擱置兄弟卡 (Display Order & Burying)',
         row('新卡片與複習順序', '<select data-do-sel="newReviewOrder" style="' + inp + '"><option value="mix" ' + (opts.newReviewOrder === 'mix' ? 'selected' : '') + '>與複習卡片混合</option><option value="new_first" ' + (opts.newReviewOrder === 'new_first' ? 'selected' : '') + '>先顯示新卡片</option><option value="review_first" ' + (opts.newReviewOrder === 'review_first' ? 'selected' : '') + '>先顯示複習卡片</option></select>') +
@@ -176,6 +180,15 @@
     m.foot.innerHTML =
       '<button type="button" id="do-cancel" style="padding:6px 16px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">取消</button>' +
       '<button type="button" id="do-save" style="padding:6px 18px;font-size:13px;font-weight:600;border-radius:5px;border:none;background:' + c.accent + ';color:#fff;cursor:pointer;">儲存選項</button>';
+
+    var optBtn = m.body.querySelector('#do-open-fsrs-opt');
+    if (optBtn) {
+      optBtn.onclick = function () {
+        if (window.__ANKI_OPEN_FSRS_OPTIMIZER__) {
+          window.__ANKI_OPEN_FSRS_OPTIMIZER__(deck);
+        }
+      };
+    }
 
     m.foot.querySelector('#do-cancel').onclick = function () { m.overlay.remove(); };
     m.foot.querySelector('#do-save').onclick = function () {

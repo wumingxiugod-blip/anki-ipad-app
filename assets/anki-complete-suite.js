@@ -6,15 +6,24 @@
   // =========================================================================
   var FSRS_STATE_KEY = 'anki_ipad_fsrs_state_v1';
   var DECK_OPTS_KEY = 'anki_ipad_deck_options_v1';
-  var W = [
+  var DEFAULT_W = [
     0.40255, 1.18385, 3.173, 15.69105,
     7.1949, 0.5345, 1.4604, 0.0046,
     1.54575, 0.1192, 1.01925, 1.9395,
     0.11, 0.29605, 2.2698, 0.2315,
     2.9898, 0.51655, 0.6621
   ];
+  var W = DEFAULT_W.slice();
   var FACTOR = 19 / 81;
   var DECAY = -0.5;
+
+  function resolveWeights(did) {
+    if (typeof window !== 'undefined' && typeof window.__ANKI_FSRS_GET_WEIGHTS__ === 'function') {
+      var cw = window.__ANKI_FSRS_GET_WEIGHTS__(did);
+      if (Array.isArray(cw) && cw.length === 19) return cw;
+    }
+    return DEFAULT_W;
+  }
 
   function loadFsrsMap() {
     try { return JSON.parse(localStorage.getItem(FSRS_STATE_KEY) || '{}') || {}; } catch (e) { return {}; }
@@ -66,6 +75,7 @@
   function fsrsScheduleCard(card, formatDurFn) {
     var opts = getDeckOptions(card.did);
     if (!opts.fsrsEnabled) return null; // Fall back to SM-2
+    W = resolveWeights(card.did);
 
     var nowSec = Math.floor(Date.now() / 1000);
     var map = loadFsrsMap();
@@ -142,100 +152,432 @@
   }
 
   // =========================================================================
-  // 2. FULL OFFICIAL ANKI SEARCH SYNTAX ENGINE
+  // 2. FULL OFFICIAL ANKI SEARCH SYNTAX ENGINE (Recursive-Descent Parser)
   // =========================================================================
-  function tokenizeSearch(query) {
+  function stripAccents(str) {
+    try {
+      return String(str || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    } catch (e) {
+      return String(str || '');
+    }
+  }
+
+  function normText(str, ignoreAccents) {
+    var s = String(str || '').toLowerCase();
+    return ignoreAccents ? stripAccents(s) : s;
+  }
+
+  function hasWildcards(pattern) {
+    return pattern.indexOf('*') >= 0 || pattern.indexOf('_') >= 0;
+  }
+
+  function wildcardMatch(text, pattern, fullMatch) {
+    var escaped = String(pattern || '').replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*/g, '.*')
+      .replace(/_/g, '.');
+    try {
+      var re = new RegExp(fullMatch ? ('^' + escaped + '$') : escaped, 'i');
+      return re.test(text);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function lexAnkiSearch(query) {
+    var src = String(query || '');
     var tokens = [];
-    var re = /(-?)"([^"]*)"|(\S+)/g;
-    var m;
-    while ((m = re.exec(query || '')) !== null) {
-      if (m[2] !== undefined) tokens.push((m[1] || '') + m[2]);
-      else tokens.push(m[3]);
-    }
-    return tokens;
-  }
+    var i = 0;
+    var n = src.length;
 
-  function evalSingleToken(tok, item, nowMs) {
-    var neg = false;
-    if (tok.startsWith('-') && tok.length > 1) {
-      neg = true;
-      tok = tok.slice(1);
-    }
-    var low = tok.toLowerCase();
-    var cd = item.card;
-    var nt = item.note;
-    var dName = String((item.deck && item.deck.name) || item.deckName || '').toLowerCase();
-    var tags = (nt && Array.isArray(nt.tags) ? nt.tags : []).map(function (t) { return t.toLowerCase(); });
-    var rawText = nt && Array.isArray(nt.flds) ? nt.flds.join(' ') : '';
-    var plainText = rawText.replace(/<[^>]+>/g, ' ').toLowerCase();
-    var matched = false;
+    while (i < n) {
+      while (i < n && /\s/.test(src[i])) i++;
+      if (i >= n) break;
 
-    if (low.startsWith('deck:')) {
-      var dv = low.slice(5).replace(/^"|"$/g, '').trim();
-      matched = dv === '*' || dName === dv || dName.startsWith(dv + '::') || dName.includes(dv);
-    } else if (low.startsWith('tag:')) {
-      var tv = low.slice(4).trim();
-      matched = tv === 'none' ? tags.length === 0 : tags.some(function (t) { return t === tv || t.startsWith(tv + '::') || t.includes(tv); });
-    } else if (low === 'is:new') {
-      matched = cd.queue === 0;
-    } else if (low === 'is:learn') {
-      matched = cd.queue === 1 || cd.queue === 3;
-    } else if (low === 'is:review') {
-      matched = cd.queue === 2;
-    } else if (low === 'is:due') {
-      matched = cd.queue === 1 || cd.queue === 2 || cd.queue === 3;
-    } else if (low === 'is:suspended') {
-      matched = cd.queue === -1;
-    } else if (low === 'is:buried') {
-      matched = cd.queue === -2;
-    } else if (low === 'is:marked') {
-      matched = tags.includes('marked');
-    } else if (low.startsWith('flag:')) {
-      matched = (cd.flags || 0) === Number(low.slice(5));
-    } else if (low.startsWith('prop:')) {
-      var pm = low.slice(5).match(/^(ivl|reps|lapses|ease)(>=|<=|>|<|=)([0-9.]+)$/);
-      if (pm) {
-        var prop = pm[1], op = pm[2], num = Number(pm[3]);
-        var val = prop === 'ivl' ? (cd.ivl || 0)
-          : prop === 'reps' ? (cd.reps || 0)
-          : prop === 'lapses' ? (cd.lapses || 0)
-          : ((cd.factor || 2500) / 1000);
-        if (op === '>') matched = val > num;
-        else if (op === '>=') matched = val >= num;
-        else if (op === '<') matched = val < num;
-        else if (op === '<=') matched = val <= num;
-        else matched = Math.abs(val - num) < 0.001;
+      var ch = src[i];
+      if (ch === '(') {
+        tokens.push({ type: 'LPAREN', raw: '(' });
+        i++;
+        continue;
       }
-    } else if (low.startsWith('added:')) {
-      var daysA = Math.max(0, Number(low.slice(6)) || 1);
-      var createdMs = cd.nid > 1e12 ? cd.nid : (cd.id > 1e12 ? cd.id : (cd.mod || 0) * 1000);
-      matched = (nowMs - createdMs) <= daysA * 86400 * 1000;
-    } else if (low.startsWith('rated:')) {
-      var daysR = Math.max(0, Number(low.slice(6)) || 1);
-      var lastRev = item.lastReviewedAt || ((cd.mod || 0) * 1000);
-      matched = (cd.reps || 0) > 0 && (nowMs - lastRev) <= daysR * 86400 * 1000;
-    } else if (low.startsWith('re:')) {
-      try { matched = new RegExp(tok.slice(3), 'i').test(rawText); } catch (e) { matched = false; }
-    } else {
-      matched = plainText.includes(low) || dName.includes(low) || tags.some(function (t) { return t.includes(low); });
+      if (ch === ')') {
+        tokens.push({ type: 'RPAREN', raw: ')' });
+        i++;
+        continue;
+      }
+      if (ch === '-' && i + 1 < n && src[i + 1] === '(') {
+        tokens.push({ type: 'NOT', raw: '-' });
+        tokens.push({ type: 'LPAREN', raw: '(' });
+        i += 2;
+        continue;
+      }
+
+      // Read a term (which may include quoted substrings like deck:"A B", "正面":*, or -term)
+      var neg = false;
+      if (ch === '-' && i + 1 < n && !/\s/.test(src[i + 1]) && src[i + 1] !== ')') {
+        neg = true;
+        i++;
+      }
+
+      var raw = '';
+      var inQuote = false;
+      var hadQuote = false;
+      while (i < n) {
+        var c = src[i];
+        if (inQuote) {
+          if (c === '\\' && i + 1 < n && (src[i + 1] === '"' || src[i + 1] === '\\')) {
+            raw += src[i + 1];
+            i += 2;
+            continue;
+          }
+          if (c === '"') {
+            inQuote = false;
+            i++;
+            continue;
+          }
+          raw += c;
+          i++;
+        } else {
+          if (c === '"') {
+            inQuote = true;
+            hadQuote = true;
+            i++;
+            continue;
+          }
+          if (/\s/.test(c) || c === '(' || c === ')') {
+            break;
+          }
+          raw += c;
+          i++;
+        }
+      }
+
+      if (inQuote) {
+        return { error: '搜尋語法錯誤：引號 " 未閉合' };
+      }
+
+      if (!neg && !hadQuote) {
+        var up = raw.toUpperCase();
+        if (up === 'OR') {
+          tokens.push({ type: 'OR', raw: raw });
+          continue;
+        }
+        if (up === 'AND') {
+          tokens.push({ type: 'AND', raw: raw });
+          continue;
+        }
+      }
+
+      if (raw.length === 0 && !hadQuote) {
+        if (neg) tokens.push({ type: 'TERM', value: '-', neg: false, quoted: false });
+        continue;
+      }
+
+      // Validate re: and prop: eagerly so syntax errors are caught even when DB has 0 cards
+      var lowRaw = raw.toLowerCase();
+      if (lowRaw.startsWith('re:')) {
+        var pat = raw.slice(3);
+        try {
+          new RegExp(pat, 'i');
+        } catch (err) {
+          return { error: '搜尋語法錯誤：無效的正規表示式 re:' + pat };
+        }
+      } else if (lowRaw.startsWith('prop:')) {
+        var propExpr = lowRaw.slice(5);
+        if (!/^(ivl|reps|lapses|ease|due)(>=|<=|>|<|=)(-?[0-9]+(?:\.[0-9]+)?)$/.test(propExpr)) {
+          return { error: '搜尋語法錯誤：無效的屬性條件 prop:' + propExpr + '（例：prop:ivl>=10、prop:due<0）' };
+        }
+      }
+
+      tokens.push({ type: 'TERM', value: raw, neg: neg, quoted: hadQuote });
     }
 
-    return neg ? !matched : matched;
+    return { tokens: tokens };
   }
 
-  function evalAnkiSearch(query, item, nowMs) {
-    var tokens = tokenizeSearch(query);
-    if (tokens.length === 0) return true;
+  function parseAnkiSearch(query) {
+    var trimmed = String(query || '').trim();
+    if (!trimmed) return { ok: true, ast: null, error: null };
+
+    var lexed = lexAnkiSearch(trimmed);
+    if (lexed.error) return { ok: false, ast: null, error: lexed.error };
+    var tokens = lexed.tokens;
+    if (tokens.length === 0) return { ok: true, ast: null, error: null };
+
+    var pos = 0;
+    function peek() { return tokens[pos] || null; }
+    function consume() { return tokens[pos++]; }
+
+    function parseOr() {
+      var left = parseAnd();
+      if (left.error) return left;
+      while (peek() && peek().type === 'OR') {
+        consume();
+        if (!peek() || peek().type === 'RPAREN' || peek().type === 'OR' || peek().type === 'AND') {
+          return { error: '搜尋語法錯誤：OR 右側缺少條件' };
+        }
+        var right = parseAnd();
+        if (right.error) return right;
+        left = { type: 'OR', left: left, right: right };
+      }
+      return left;
+    }
+
+    function parseAnd() {
+      var left = parseUnary();
+      if (left.error) return left;
+      while (peek() && peek().type !== 'RPAREN' && peek().type !== 'OR') {
+        if (peek().type === 'AND') {
+          consume();
+          if (!peek() || peek().type === 'RPAREN' || peek().type === 'OR' || peek().type === 'AND') {
+            return { error: '搜尋語法錯誤：AND 右側缺少條件' };
+          }
+        }
+        var right = parseUnary();
+        if (right.error) return right;
+        left = { type: 'AND', left: left, right: right };
+      }
+      return left;
+    }
+
+    function parseUnary() {
+      var t = peek();
+      if (!t) return { error: '搜尋語法錯誤：預期條件但已結尾' };
+      if (t.type === 'OR' || t.type === 'AND') {
+        return { error: '搜尋語法錯誤：邏輯運算子 ' + t.raw + ' 左側缺少條件' };
+      }
+      if (t.type === 'RPAREN') {
+        return { error: '搜尋語法錯誤：多餘的右括號 ")"' };
+      }
+      if (t.type === 'NOT') {
+        consume();
+        var inner = parseUnary();
+        if (inner.error) return inner;
+        return { type: 'NOT', expr: inner };
+      }
+      if (t.type === 'LPAREN') {
+        consume();
+        if (peek() && peek().type === 'RPAREN') {
+          return { error: '搜尋語法錯誤：空的括號 "()"' };
+        }
+        var sub = parseOr();
+        if (sub.error) return sub;
+        if (!peek() || peek().type !== 'RPAREN') {
+          return { error: '搜尋語法錯誤：括號 "(" 未閉合' };
+        }
+        consume();
+        return sub;
+      }
+      consume();
+      var node = { type: 'TERM', value: t.value, quoted: t.quoted };
+      return t.neg ? { type: 'NOT', expr: node } : node;
+    }
+
+    var ast = parseOr();
+    if (ast.error) return { ok: false, ast: null, error: ast.error };
+    if (pos < tokens.length) {
+      return { ok: false, ast: null, error: '搜尋語法錯誤：多餘的 "' + tokens[pos].raw + '"' };
+    }
+    return { ok: true, ast: ast, error: null };
+  }
+
+  function validateAnkiSearch(query) {
+    var parsed = parseAnkiSearch(query);
+    return { valid: parsed.ok, error: parsed.error };
+  }
+
+  function evalSingleTerm(rawTerm, item, nowMs, ignoreAccents) {
+    var tok = String(rawTerm || '');
+    var low = normText(tok, ignoreAccents);
+    var cd = item.card || {};
+    var nt = item.note || {};
+    var model = item.model || null;
+    var dName = normText((item.deck && item.deck.name) || item.deckName || '', ignoreAccents);
+    var curDeckName = normText(item.currentDeckName || '', ignoreAccents);
+    var tags = (nt && Array.isArray(nt.tags) ? nt.tags : []).map(function (t) { return normText(t, ignoreAccents); });
+    var rawFields = nt && Array.isArray(nt.flds) ? nt.flds : [];
+    var rawText = rawFields.join(' ');
+    var plainText = normText(rawText.replace(/<[^>]+>/g, ' '), ignoreAccents);
+    var modelName = normText((model && model.name) || item.modelName || '', ignoreAccents);
+    var todayDayNum = Math.floor(nowMs / 86400000);
+    var nowSec = Math.floor(nowMs / 1000);
+
+    var colonIdx = tok.indexOf(':');
+    if (colonIdx > 0) {
+      var prefix = tok.slice(0, colonIdx).toLowerCase();
+      var valRaw = tok.slice(colonIdx + 1);
+      var valNorm = normText(valRaw, ignoreAccents);
+
+      if (prefix === 'deck') {
+        if (valNorm === '*' || valNorm === '_*' || valNorm === '') return true;
+        if (valNorm === 'current') {
+          if (!curDeckName) return true;
+          return dName === curDeckName || dName.startsWith(curDeckName + '::');
+        }
+        if (hasWildcards(valNorm)) return wildcardMatch(dName, valNorm, true);
+        return dName === valNorm || dName.startsWith(valNorm + '::') || dName.startsWith(valNorm + ' :: ');
+      }
+      if (prefix === 'tag') {
+        if (valNorm === 'none') return tags.length === 0;
+        if (valNorm === '*') return tags.length > 0;
+        if (hasWildcards(valNorm)) return tags.some(function (t) { return wildcardMatch(t, valNorm, true); });
+        return tags.some(function (t) { return t === valNorm || t.startsWith(valNorm + '::'); });
+      }
+      if (prefix === 'note') {
+        if (valNorm === '*') return true;
+        if (hasWildcards(valNorm)) return wildcardMatch(modelName, valNorm, true);
+        return modelName === valNorm || modelName.includes(valNorm);
+      }
+      if (prefix === 'card') {
+        if (valNorm === '*') return true;
+        var ordNum = Number(cd.ord || 0);
+        if (/^\d+$/.test(valNorm) && Number(valNorm) === ordNum + 1) return true;
+        var tmpls = model && Array.isArray(model.tmpls) ? model.tmpls : [];
+        var activeTmpl = tmpls.find(function (t) { return t.ord === ordNum; }) || tmpls[ordNum];
+        var tName = normText((activeTmpl && activeTmpl.name) || '', ignoreAccents);
+        if (hasWildcards(valNorm)) return wildcardMatch(tName, valNorm, true);
+        return tName === valNorm || tName.includes(valNorm);
+      }
+      if (prefix === 'cid') {
+        var cids = valNorm.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+        return cids.indexOf(String(cd.id)) >= 0;
+      }
+      if (prefix === 'nid') {
+        var nids = valNorm.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+        return nids.indexOf(String(nt.id != null ? nt.id : cd.nid)) >= 0;
+      }
+      if (prefix === 'is') {
+        if (valNorm === 'new') return cd.queue === 0;
+        if (valNorm === 'learn') return cd.queue === 1 || cd.queue === 3;
+        if (valNorm === 'review') return cd.queue === 2;
+        if (valNorm === 'suspended') return cd.queue === -1;
+        if (valNorm === 'buried') return cd.queue === -2;
+        if (valNorm === 'marked') return tags.indexOf('marked') >= 0;
+        if (valNorm === 'leech') return tags.indexOf('leech') >= 0 || Number(cd.lapses || 0) >= 8;
+        if (valNorm === 'first_review') return Number(cd.reps || 0) === 1;
+        if (valNorm === 'again') return Number(cd.lapses || 0) > 0;
+        if (valNorm === 'due') {
+          if (cd.queue === 1 || cd.queue === 3) return true;
+          if (cd.queue !== 2) return false;
+          if (item.dueDateStr === '今天' || item.dueDateStr === '已逾期') return true;
+          return cd.due > 1e6 ? cd.due <= nowSec : cd.due <= todayDayNum;
+        }
+        if (valNorm === 'overdue') {
+          if (cd.queue !== 2) return false;
+          if (item.dueDateStr === '已逾期') return true;
+          return cd.due > 1e6 ? cd.due <= nowSec - 86400 : cd.due < todayDayNum;
+        }
+        return false;
+      }
+      if (prefix === 'flag') {
+        return Number(cd.flags || 0) === Number(valNorm);
+      }
+      if (prefix === 'prop') {
+        var pm = valNorm.match(/^(ivl|reps|lapses|ease|due)(>=|<=|>|<|=)(-?[0-9]+(?:\.[0-9]+)?)$/);
+        if (!pm) return false;
+        var prop = pm[1], op = pm[2], num = Number(pm[3]);
+        var val;
+        if (prop === 'ivl') val = Number(cd.ivl || 0);
+        else if (prop === 'reps') val = Number(cd.reps || 0);
+        else if (prop === 'lapses') val = Number(cd.lapses || 0);
+        else if (prop === 'ease') val = Number(cd.factor || 2500) / 1000;
+        else {
+          // prop:due (days relative to today; negative = overdue)
+          if (cd.queue !== 2) return false;
+          val = cd.due > 1e6 ? Math.round((cd.due - nowSec) / 86400) : (Number(cd.due || 0) - todayDayNum);
+        }
+        if (op === '>') return val > num;
+        if (op === '>=') return val >= num;
+        if (op === '<') return val < num;
+        if (op === '<=') return val <= num;
+        return Math.abs(val - num) < 0.001;
+      }
+      if (prefix === 'added') {
+        var daysA = Math.max(0, Number(valNorm) || 1);
+        var createdMs = cd.nid > 1e12 ? cd.nid : (cd.id > 1e12 ? cd.id : (cd.mod || 0) * 1000);
+        return (nowMs - createdMs) <= daysA * 86400 * 1000;
+      }
+      if (prefix === 'rated') {
+        var daysR = Math.max(0, Number(valNorm) || 1);
+        var lastRev = item.lastReviewedAt || ((cd.mod || 0) * 1000);
+        return (cd.reps || 0) > 0 && (nowMs - lastRev) <= daysR * 86400 * 1000;
+      }
+      if (prefix === 'edited') {
+        var daysE = Math.max(0, Number(valNorm) || 1);
+        var modMs = nt.mod ? (nt.mod > 1e11 ? nt.mod : nt.mod * 1000) : 0;
+        return modMs > 0 && (nowMs - modMs) <= daysE * 86400 * 1000;
+      }
+      if (prefix === 're') {
+        try { return new RegExp(valRaw, 'i').test(rawText); } catch (e) { return false; }
+      }
+
+      // Field-specific selector (e.g., 正面:歐拉 or front:euler or "正面":*)
+      if (model && Array.isArray(model.flds)) {
+        var normFieldKey = normText(tok.slice(0, colonIdx), ignoreAccents);
+        var fieldIdx = model.flds.findIndex(function (f) {
+          return normText(f && f.name, ignoreAccents) === normFieldKey;
+        });
+        if (fieldIdx >= 0) {
+          var fieldPlain = normText(String(rawFields[fieldIdx] || '').replace(/<[^>]+>/g, ' '), ignoreAccents).trim();
+          if (valNorm === '*') return fieldPlain.length > 0;
+          if (valNorm === '') return fieldPlain.length === 0;
+          if (hasWildcards(valNorm)) return wildcardMatch(fieldPlain, valNorm, false);
+          return fieldPlain.includes(valNorm);
+        }
+      }
+    }
+
+    if (hasWildcards(low)) {
+      return wildcardMatch(plainText, low, false) || wildcardMatch(dName, low, false) ||
+        tags.some(function (t) { return wildcardMatch(t, low, false); });
+    }
+    return plainText.includes(low) || dName.includes(low) || modelName.includes(low) ||
+      tags.some(function (t) { return t.includes(low); });
+  }
+
+  function evalAst(node, item, nowMs, ignoreAccents) {
+    if (!node) return true;
+    if (node.type === 'AND') {
+      return evalAst(node.left, item, nowMs, ignoreAccents) && evalAst(node.right, item, nowMs, ignoreAccents);
+    }
+    if (node.type === 'OR') {
+      return evalAst(node.left, item, nowMs, ignoreAccents) || evalAst(node.right, item, nowMs, ignoreAccents);
+    }
+    if (node.type === 'NOT') {
+      return !evalAst(node.expr, item, nowMs, ignoreAccents);
+    }
+    return evalSingleTerm(node.value, item, nowMs, ignoreAccents);
+  }
+
+  function evalAnkiSearch(query, item, nowMs, options) {
+    var parsed = parseAnkiSearch(query);
+    if (!parsed.ok) return false;
+    if (!parsed.ast) return true;
     var ts = nowMs || Date.now();
-    // Split by uppercase OR groups
-    var groups = [[]];
-    tokens.forEach(function (t) {
-      if (t === 'OR') groups.push([]);
-      else groups[groups.length - 1].push(t);
-    });
-    return groups.some(function (grp) {
-      if (grp.length === 0) return false;
-      return grp.every(function (t) { return evalSingleToken(t, item, ts); });
+    var ignoreAccents = options && typeof options.ignoreAccents === 'boolean'
+      ? options.ignoreAccents
+      : (typeof window !== 'undefined' && window.__ANKI_PREFS__ ? !!window.__ANKI_PREFS__.ignoreAccents : false);
+    return evalAst(parsed.ast, item, ts, ignoreAccents);
+  }
+
+  function filterCardsWithAnkiSearch(rows, query, currentDeckName) {
+    var parsed = parseAnkiSearch(query);
+    if (typeof window !== 'undefined' && typeof window.__ANKI_REPORT_SEARCH_ERROR__ === 'function') {
+      window.__ANKI_REPORT_SEARCH_ERROR__(parsed.ok ? null : parsed.error);
+    }
+    if (!parsed.ok) return [];
+    if (!parsed.ast) return rows;
+    var nowMs = Date.now();
+    var ignoreAccents = typeof window !== 'undefined' && window.__ANKI_PREFS__ ? !!window.__ANKI_PREFS__.ignoreAccents : false;
+    return rows.filter(function (row) {
+      return evalAst(parsed.ast, {
+        card: row.card,
+        note: row.note,
+        model: row.model,
+        deck: row.deck,
+        modelName: row.modelName,
+        dueDateStr: row.dueDateStr,
+        currentDeckName: currentDeckName || ''
+      }, nowMs, ignoreAccents);
     });
   }
 
@@ -403,9 +745,20 @@
 
   // Expose pure engines for automated Node testing & UI consumers
   var API = {
+    DEFAULT_W: DEFAULT_W,
+    initD: initD,
+    initS: initS,
+    retrievability: retrievability,
+    nextIntervalDays: nextIntervalDays,
+    nextD: nextD,
+    nextRecallS: nextRecallS,
+    nextForgetS: nextForgetS,
     fsrsScheduleCard: fsrsScheduleCard,
     fsrsCommitState: fsrsCommitState,
+    parseAnkiSearch: parseAnkiSearch,
+    validateAnkiSearch: validateAnkiSearch,
     evalAnkiSearch: evalAnkiSearch,
+    filterCardsWithAnkiSearch: filterCardsWithAnkiSearch,
     parseDelimitedText: parseDelimitedText,
     computeAdvancedStats: computeAdvancedStats
   };
@@ -417,9 +770,33 @@
 
   window.__ANKI_FSRS_SCHEDULE__ = fsrsScheduleCard;
   window.__ANKI_FSRS_COMMIT__ = fsrsCommitState;
+  window.__ANKI_PARSE_SEARCH__ = parseAnkiSearch;
+  window.__ANKI_VALIDATE_SEARCH__ = validateAnkiSearch;
   window.__ANKI_EVAL_SEARCH__ = evalAnkiSearch;
+  window.__ANKI_FILTER_BROWSER_CARDS__ = filterCardsWithAnkiSearch;
   window.__ANKI_PARSE_CSV__ = parseDelimitedText;
   window.__ANKI_COMPUTE_STATS__ = computeAdvancedStats;
+
+  window.__ANKI_REPORT_SEARCH_ERROR__ = function (errMsg) {
+    setTimeout(function () {
+      var inp = document.querySelector('input[placeholder*="搜尋卡片"]');
+      var badge = document.getElementById('anki-browser-search-error');
+      if (!errMsg) {
+        if (badge) badge.remove();
+        if (inp) inp.style.borderColor = '';
+        return;
+      }
+      if (inp) inp.style.borderColor = '#ef4444';
+      if (!badge && inp && inp.parentElement) {
+        badge = document.createElement('div');
+        badge.id = 'anki-browser-search-error';
+        badge.setAttribute('role', 'alert');
+        badge.style.cssText = 'position:absolute;left:0;top:100%;margin-top:3px;z-index:40;background:#7f1d1d;color:#fee2e2;border:1px solid #ef4444;border-radius:4px;padding:3px 8px;font-size:11px;box-shadow:0 4px 12px rgba(0,0,0,0.35);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;';
+        inp.parentElement.appendChild(badge);
+      }
+      if (badge) badge.textContent = '⚠️ ' + errMsg;
+    }, 0);
+  };
 
   // =========================================================================
   // UI HELPERS (Browser Only)
@@ -670,6 +1047,9 @@
           '<strong style="font-size:13px;display:block;margin-bottom:10px;">24 小時複習時段分佈</strong>' +
           '<div style="display:flex;align-items:flex-end;gap:2px;">' + hrBars + '</div>' +
         '</div>' +
+      '</div>' +
+      '<div style="margin-top:12px;padding:9px 12px;border-radius:6px;border:1px solid ' + c.border + ';background:' + c.bgPanel + ';font-size:11px;color:' + c.muted + ';line-height:1.55;">' +
+        '<strong>統計範圍說明：</strong>此報表統計目前本機設定檔之全集合紀錄（26 週熱力圖、True Retention、間隔分佈、24 小時複習時段）。桌面版專屬的未來到期預測曲線、卡片難易度分佈圖、單一牌組篩選與 PDF 匯出尚未納入本網頁版。' +
       '</div>';
 
     m.foot.innerHTML = '<button type="button" id="as-close" style="padding:6px 18px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">關閉</button>';

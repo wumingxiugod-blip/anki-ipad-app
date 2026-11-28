@@ -1,0 +1,43 @@
+# Anki for iPad Web (非官方 PWA v17) — 部署、iPad 安裝與同步設定指南
+
+> **重要聲明**：本專案為非官方 Anki 相容 PWA 複刻版，與 Anki / AnkiMobile / AnkiWeb 無隸屬關係。瀏覽器本機儲存（IndexedDB / localStorage）非永久保證，請務必定期備份或啟用 Google Drive 個人同步。
+
+---
+
+## 1. HTTPS 部署方式（PWA 與離線功能必要條件）
+
+Service Worker 與 iPad「加入主畫面」皆要求網站透過 **HTTPS** 提供服務：
+
+- **Netlify**：直接拖曳專案根目錄（已內建 `_redirects` 處理 SPA 路由）。
+- **Vercel / Cloudflare Pages**：直接部署靜態根目錄，設定 SPA fallback 至 `index.html`。
+- **GitHub Pages**：專案根目錄已附 `.nojekyll`，推送即可啟用 HTTPS。
+- **Node.js 伺服器（含本機／雲端容器）**：執行 `npm install && npm start` 啟動 `server.js`（預設監聽 `0.0.0.0:3000`）。
+
+## 2. iPad / iPhone 安裝至主畫面
+
+1. 使用 **Safari** 開啟已部署的 HTTPS 網址。
+2. 等待首次載入完成（Service Worker `anki-ipad-v17` 會自動將核心程式、KaTeX 數學字型與 SQLite WASM 預快取至本機）。
+3. 點擊 Safari 工具列的 **分享按鈕** → 捲動並點選 **「加入主畫面」**。
+4. 從主畫面啟動後即為全螢幕 `standalone` 模式，開啟飛航模式亦可正常複習與使用 FSRS-5 排程。
+
+## 3. Google Drive 個人同步（取得免費 OAuth Web Client ID）
+
+1. 前往 [Google Cloud Console](https://console.cloud.google.com/) 建立專案。
+2. 至「API 和服務 → 程式庫」搜尋並啟用 **Google Drive API**。
+3. 至「OAuth 同意畫面」選擇 External，填寫應用程式名稱，並在「測試使用者」加入你自己的 Gmail。
+4. 至「憑證 → 建立憑證 → OAuth 用戶端 ID」選擇 **網頁應用程式**：
+   - 在 **已授權的 JavaScript 來源** 貼上你的實際部署網址（可在 App 內「同步」視窗一鍵複製目前網域）。
+5. 將產生的 Client ID 貼入 App 內「同步」對話框，即可將牌組與媒體雙向增量同步至個人雲端硬碟的 `Anki-PWA-Sync` 資料夾。
+
+## 4. 與官方 AnkiWeb / 桌面版資料互通
+
+因 AnkiWeb 同步採官方私有協議，本非官方 PWA 不直接連線 AnkiWeb。建議採用以下安全橋接流程：
+1. 在電腦版官方 Anki 完成與 AnkiWeb 的同步。
+2. 選擇牌組 → **匯出** → 格式選 `Anki 牌組套件 (*.apkg)`，勾選「包含排程資訊」與「包含媒體」。
+3. 在本 App 點擊「匯入檔案」載入 `.apkg`（完整支援 zstd 壓縮格式與進度保留）。
+
+## 5. 風險與限制說明
+
+- **資料保存**：本 App 會在啟動時申請 `navigator.storage.persist()` 並於介面提供定期備份提醒與資料清空偵測；但若手動清除 Safari 網站資料或系統空間極度不足，本機資料仍可能被回收。請定期使用「備份防護 → 立即下載完整備份 (.json)」或 Google Drive 同步。
+- **FSRS-5 優化器**：內建座標下降優化器（含 L2 正則化）供輕量本機訓練；若累積大量複習紀錄，建議於優化器內匯出 `revlog.csv` 交由官方 Python `fsrs-optimizer` 計算後，再將 19 項權重貼回套用。
+- **附加元件**：瀏覽器環境無法執行桌面版 Python `.ankiaddon` 外掛；「附加元件」對話框提供內建 JS 模組開關（DOMPurify 安全消毒、KaTeX 數學渲染、FSRS 優化器、圖片遮擋編輯器、麥克風錄音等）。

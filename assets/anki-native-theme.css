@@ -484,3 +484,325 @@ html.anki-pref-minimalist .anki-native-deck-actions {
 }
 
 html.anki-browser-hide-sidebar aside { display: none !important; }
+
+/* ==========================================================================
+   7. DARK-MODE REVIEWER CONTRAST & RESPONSIVE V17 TOOLBAR (v17)
+   Ensures html.dark renders crisp high-contrast card text, KaTeX math,
+   and reviewer header even when OS prefers-color-scheme is light.
+   ========================================================================== */
+html.dark .anki-rendered-card {
+  color: var(--anki-text) !important;
+}
+
+html.dark .anki-rendered-card hr {
+  border-top-color: var(--anki-border) !important;
+}
+
+html.dark .anki-rendered-card .katex {
+  color: inherit;
+}
+
+html.dark .anki-rendered-card .text-stone-500,
+html.dark .anki-rendered-card .text-stone-600,
+html.dark .anki-rendered-card .text-stone-700,
+html.dark .anki-rendered-card .text-stone-800,
+html.dark .anki-rendered-card .text-stone-900 {
+  color: var(--anki-text) !important;
+}
+
+html.dark .anki-rendered-card .cloze,
+html.dark .anki-rendered-card .text-blue-600,
+html.dark .anki-rendered-card .text-blue-700,
+html.dark .anki-rendered-card #answer ~ * {
+  color: #7cc4fa !important;
+}
+
+/* Reviewer top header adapts to html.dark regardless of OS color scheme */
+html.dark header.border-b.backdrop-blur-md {
+  background: var(--anki-bg-toolbar) !important;
+  border-bottom-color: var(--anki-border) !important;
+  color: var(--anki-text) !important;
+}
+
+html.dark header.border-b.backdrop-blur-md h3 {
+  color: var(--anki-text) !important;
+}
+
+html.dark header.border-b.backdrop-blur-md button {
+  color: var(--anki-text-sec) !important;
+}
+
+html.dark header.border-b.backdrop-blur-md button:hover {
+  background: var(--anki-bg-hover) !important;
+  color: var(--anki-text) !important;
+}
+
+html.dark header.border-b.backdrop-blur-md .bg-stone-100 {
+  background: var(--anki-bg-surface) !important;
+  border-color: var(--anki-border) !important;
+  color: var(--anki-text) !important;
+}
+
+/* Responsive v17 top-bar controls for iPad / mobile widths */
+#anki-suite-v17-controls {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 900px) {
+  #anki-suite-v17-controls {
+    gap: 3px !important;
+  }
+  #anki-suite-v17-controls button {
+    padding: 2px 6px !important;
+    font-size: 11px !important;
+  }
+}
+
+@media (max-width: 640px) {
+  #anki-suite-v17-controls #anki-io-studio-btn,
+  #anki-suite-v17-controls #anki-voice-rec-btn {
+    display: none !important;
+  }
+
+  /* Keep backup reminder banner clear of mobile bottom controls */
+  #anki-backup-reminder-banner {
+    bottom: 68px !important;
+    left: 12px !important;
+    right: 12px !important;
+    max-width: none !important;
+  }
+}
+
+/* ==========================================================================
+   8. MOBILE CARD BROWSER (<= 900px: Single-Pane Tabs instead of 3-Pane Squish)
+   Desktop (> 900px) hides mobile chrome and keeps the original 3-pane split.
+   ========================================================================== */
+.anki-mobile-browser-tabs,
+.anki-mobile-browser-quickbar {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  [data-anki-browser="true"] {
+    position: relative;
+  }
+
+  [data-anki-browser="true"] > [data-anki-browser-topbar="true"] {
+    order: 1;
+    height: auto !important;
+    min-height: 44px !important;
+    padding: 8px 10px 6px !important;
+    gap: 8px !important;
+    align-items: flex-start !important;
+  }
+
+  [data-anki-browser="true"] > [data-anki-browser-topbar="true"] > div:first-child {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 6px !important;
+  }
+
+  [data-anki-browser="true"] > [data-anki-browser-topbar="true"] > div:first-child > span {
+    font-size: 13px !important;
+    line-height: 1.3 !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+  }
+
+  [data-anki-browser="true"] > [data-anki-browser-topbar="true"] > div:first-child > div {
+    padding-left: 0 !important;
+    border-left: none !important;
+    gap: 6px !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+
+  [data-anki-browser="true"] > [data-anki-browser-topbar="true"] > div:first-child > div::-webkit-scrollbar {
+    display: none;
+  }
+
+  [data-anki-browser="true"] > [data-anki-browser-topbar="true"] button {
+    white-space: nowrap !important;
+    flex-shrink: 0 !important;
+    font-size: 12px !important;
+    padding: 4px 9px !important;
+    line-height: 1.3 !important;
+  }
+
+  [data-anki-browser="true"] > [data-anki-browser-topbar="true"] > button[title="關閉瀏覽器"] {
+    padding: 6px !important;
+    min-width: 32px !important;
+    min-height: 32px !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+  }
+
+  /* Mobile segmented tabs right below top bar */
+  [data-anki-browser="true"] > .anki-mobile-browser-tabs {
+    order: 2;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    padding: 6px 10px;
+    background: #18181a;
+    border-bottom: 1px solid #2e2e32;
+    flex-shrink: 0;
+  }
+
+  html:not(.dark) [data-anki-browser="true"] > .anki-mobile-browser-tabs {
+    background: var(--anki-bg-toolbar);
+    border-bottom-color: var(--anki-border);
+  }
+
+  [data-anki-browser="true"] > .anki-mobile-browser-tabs button {
+    height: 36px;
+    border-radius: 6px;
+    border: 1px solid #35353a;
+    background: #252529;
+    color: #c4c4cc;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+
+  [data-anki-browser="true"] > .anki-mobile-browser-tabs button[data-active="true"] {
+    background: #2f65d6;
+    border-color: #2f65d6;
+    color: #ffffff;
+  }
+
+  /* Main split container holds only the currently selected pane at 100% width */
+  [data-anki-browser="true"] > [data-anki-browser-split="true"] {
+    order: 3;
+    flex: 1 1 0% !important;
+    min-height: 0 !important;
+    width: 100% !important;
+  }
+
+  [data-anki-browser="true"] [data-anki-pane="resizer"] {
+    display: none !important;
+  }
+
+  [data-anki-browser="true"] [data-anki-pane="sidebar"],
+  [data-anki-browser="true"] [data-anki-pane="list"],
+  [data-anki-browser="true"] [data-anki-pane="editor"] {
+    display: none !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    flex: 1 1 100% !important;
+    border-right: none !important;
+  }
+
+  [data-anki-browser="true"][data-mobile-pane="sidebar"] [data-anki-pane="sidebar"] {
+    display: flex !important;
+  }
+
+  [data-anki-browser="true"][data-mobile-pane="list"] [data-anki-pane="list"] {
+    display: flex !important;
+  }
+
+  [data-anki-browser="true"][data-mobile-pane="editor"] [data-anki-pane="editor"] {
+    display: flex !important;
+  }
+
+  /* Comfortable touch sizing inside Card List */
+  [data-anki-browser="true"] [data-anki-pane="list"] > div:first-child {
+    height: auto !important;
+    padding: 8px 10px !important;
+    gap: 8px !important;
+  }
+
+  [data-anki-browser="true"] [data-anki-pane="list"] input[type="text"],
+  [data-anki-browser="true"] [data-anki-pane="sidebar"] input[type="text"],
+  [data-anki-browser="true"] [data-anki-pane="editor"] textarea,
+  [data-anki-browser="true"] [data-anki-pane="editor"] input[type="text"] {
+    font-size: 15px !important;
+    padding-top: 7px !important;
+    padding-bottom: 7px !important;
+  }
+
+  [data-anki-browser="true"] [data-anki-pane="list"] .grid.grid-cols-12 {
+    padding: 11px 12px !important;
+    gap: 6px !important;
+    font-size: 14px !important;
+    min-height: 46px;
+  }
+
+  /* Comfortable touch targets in Sidebar */
+  [data-anki-browser="true"] [data-anki-pane="sidebar"] {
+    font-size: 14px !important;
+  }
+
+  [data-anki-browser="true"] [data-anki-pane="sidebar"] .cursor-pointer {
+    padding-top: 8px !important;
+    padding-bottom: 8px !important;
+  }
+
+  /* Bottom quick-action bar on mobile */
+  [data-anki-browser="true"] > .anki-mobile-browser-quickbar {
+    order: 4;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+    background: #18181a;
+    border-top: 1px solid #2e2e32;
+    flex-shrink: 0;
+  }
+
+  [data-anki-browser="true"] > .anki-mobile-browser-quickbar button {
+    flex: 1 1 0%;
+    height: 38px;
+    border-radius: 6px;
+    border: 1px solid #3c3c42;
+    background: #28282c;
+    color: #e4e4e7;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
+  }
+
+  [data-anki-browser="true"] > .anki-mobile-browser-quickbar button.is-primary {
+    background: #2f65d6;
+    border-color: #2f65d6;
+    color: #ffffff;
+  }
+}
+
+/* Hide low-priority columns (model & tags) on phone widths so primary content is wide & readable */
+@media (max-width: 640px) {
+  [data-anki-browser="true"] [data-anki-pane="list"] .grid.grid-cols-12 {
+    grid-template-columns: minmax(0, 1fr) 64px 72px !important;
+  }
+  [data-anki-browser="true"] [data-anki-pane="list"] > .grid.grid-cols-12 {
+    font-size: 12px !important;
+    min-height: 38px;
+    padding-top: 8px !important;
+    padding-bottom: 8px !important;
+  }
+  [data-anki-browser="true"] [data-anki-pane="list"] .grid.grid-cols-12 > div:nth-child(1),
+  [data-anki-browser="true"] [data-anki-pane="list"] .grid.grid-cols-12 > div:nth-child(2),
+  [data-anki-browser="true"] [data-anki-pane="list"] .grid.grid-cols-12 > div:nth-child(3) {
+    grid-column: auto !important;
+  }
+  [data-anki-browser="true"] [data-anki-pane="list"] .grid.grid-cols-12 > div:nth-child(4),
+  [data-anki-browser="true"] [data-anki-pane="list"] .grid.grid-cols-12 > div:nth-child(5) {
+    display: none !important;
+  }
+}
+
+

@@ -2,58 +2,160 @@
   'use strict';
 
   var GDRIVE_CFG_KEY = 'anki_ipad_gdrive_cfg_v1';
+  var TOMBSTONES_KEY = 'anki_ipad_gdrive_tombstones_v1';
+  var CONFLICTS_KEY = 'anki_ipad_sync_conflicts_v1';
   var DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
   var FOLDER_NAME = 'Anki-PWA-Sync';
 
   // =========================================================================
-  // PURE SMART TWO-WAY MERGE ENGINE (Testable in Node.js)
+  // PURE SMART TWO-WAY MERGE, TOMBSTONE, CONFLICT & MEDIA PLAN ENGINE
+  // (100% Testable in Node.js)
   // =========================================================================
-  function mergeByNewerMod(localArr, remoteArr, keyField) {
-    var map = new Map();
-    (localArr || []).forEach(function (item) {
-      map.set(String(item[keyField]), item);
-    });
-    (remoteArr || []).forEach(function (rItem) {
-      var k = String(rItem[keyField]);
-      var lItem = map.get(k);
-      if (!lItem) {
-        map.set(k, rItem);
-      } else {
-        var lMod = Number(lItem.mod || lItem.lastStudiedAt || lItem.createdAt || 0);
-        var rMod = Number(rItem.mod || rItem.lastStudiedAt || rItem.createdAt || 0);
-        if (rMod > lMod) {
-          map.set(k, rItem);
-        }
-      }
-    });
-    return Array.from(map.values());
+  function getItemMod(item) {
+    if (!item || typeof item !== 'object') return 0;
+    var raw = Number(item.mod || item.lastStudiedAt || item.createdAt || 0);
+    // Normalize seconds vs milliseconds to milliseconds for uniform comparison
+    if (raw > 0 && raw < 1e11) return raw * 1000;
+    return raw;
   }
 
-  function mergeCardsSmart(localCards, remoteCards) {
-    var map = new Map();
-    (localCards || []).forEach(function (c) { map.set(String(c.id), c); });
-    (remoteCards || []).forEach(function (rc) {
-      var k = String(rc.id);
-      var lc = map.get(k);
-      if (!lc) {
-        map.set(k, rc);
-      } else {
-        var lMod = Number(lc.mod || 0), rMod = Number(rc.mod || 0);
-        var lReps = Number(lc.reps || 0), rReps = Number(rc.reps || 0);
-        // Newer mod wins; if tied, higher reps wins so study progress is never lost
+  function normalizeTombstones(raw) {
+    var src = raw && typeof raw === 'object' ? raw : {};
+    return {
+      decks: Object.assign({}, src.decks || {}),
+      models: Object.assign({}, src.models || {}),
+      notes: Object.assign({}, src.notes || {}),
+      cards: Object.assign({}, src.cards || {}),
+      media: Object.assign({}, src.media || {})
+    };
+  }
+
+  function mergeTombstoneMaps(localT, remoteT) {
+    var lt = normalizeTombstones(localT);
+    var rt = normalizeTombstones(remoteT);
+    var out = { decks: {}, models: {}, notes: {}, cards: {}, media: {} };
+    ['decks', 'models', 'notes', 'cards', 'media'].forEach(function (tbl) {
+      var keys = new Set(Object.keys(lt[tbl]).concat(Object.keys(rt[tbl])));
+      keys.forEach(function (k) {
+        var a = Number(lt[tbl][k] || 0);
+        var b = Number(rt[tbl][k] || 0);
+        var mx = Math.max(a, b);
+        if (mx > 0) out[tbl][k] = mx;
+      });
+    });
+    return out;
+  }
+
+  function contentDiffers(type, lItem, rItem) {
+    if (type === 'notes') {
+      return JSON.stringify(lItem.flds || []) !== JSON.stringify(rItem.flds || []) ||
+        JSON.stringify(lItem.tags || []) !== JSON.stringify(rItem.tags || []);
+    }
+    if (type === 'decks') {
+      return String(lItem.name || '') !== String(rItem.name || '') ||
+        String(lItem.description || '') !== String(rItem.description || '');
+    }
+    if (type === 'cards') {
+      return Number(lItem.ivl || 0) !== Number(rItem.ivl || 0) ||
+        Number(lItem.queue || 0) !== Number(rItem.queue || 0) ||
+        Number(lItem.reps || 0) !== Number(rItem.reps || 0) ||
+        Number(lItem.did || 0) !== Number(rItem.did || 0);
+    }
+    return false;
+  }
+
+  function mergeCollectionWithTombstones(type, localArr, remoteArr, keyField, tombMap, lastSyncAt, conflictsOut) {
+    var lMap = new Map();
+    var rMap = new Map();
+    (localArr || []).forEach(function (item) {
+      if (item && item[keyField] != null) lMap.set(String(item[keyField]), item);
+    });
+    (remoteArr || []).forEach(function (item) {
+      if (item && item[keyField] != null) rMap.set(String(item[keyField]), item);
+    });
+
+    var allKeys = new Set(Array.from(lMap.keys()).concat(Array.from(rMap.keys())));
+    var result = [];
+    var deletedCount = 0;
+
+    allKeys.forEach(function (k) {
+      var lItem = lMap.get(k) || null;
+      var rItem = rMap.get(k) || null;
+      var delTs = Number((tombMap && tombMap[k]) || 0);
+
+      var lMod = lItem ? getItemMod(lItem) : 0;
+      var rMod = rItem ? getItemMod(rItem) : 0;
+
+      // Discard side if deleted strictly at or after that side's mod timestamp
+      if (lItem && delTs > 0 && delTs >= lMod) lItem = null;
+      if (rItem && delTs > 0 && delTs >= rMod) rItem = null;
+
+      if (!lItem && !rItem) {
+        deletedCount++;
+        return;
+      }
+
+      // If an item survived strictly AFTER deletion, clear its tombstone
+      if (delTs > 0 && Math.max(lItem ? lMod : 0, rItem ? rMod : 0) > delTs) {
+        delete tombMap[k];
+      }
+
+      if (lItem && !rItem) {
+        result.push(lItem);
+        return;
+      }
+      if (!lItem && rItem) {
+        result.push(rItem);
+        return;
+      }
+
+      // Both sides exist
+      var syncTs = Number(lastSyncAt || 0);
+      var bothModifiedSinceSync = syncTs > 0 && lMod > syncTs && rMod > syncTs && contentDiffers(type, lItem, rItem);
+
+      var winner = lItem;
+      var winnerSide = 'local';
+      if (type === 'cards') {
+        var lReps = Number(lItem.reps || 0), rReps = Number(rItem.reps || 0);
         if (rMod > lMod || (rMod === lMod && rReps > lReps)) {
-          map.set(k, rc);
+          winner = rItem;
+          winnerSide = 'remote';
+        }
+      } else {
+        if (rMod > lMod) {
+          winner = rItem;
+          winnerSide = 'remote';
         }
       }
+
+      if (bothModifiedSinceSync && Array.isArray(conflictsOut)) {
+        var title = type === 'notes'
+          ? String((lItem.flds && lItem.flds[0]) || k).replace(/<[^>]+>/g, '').slice(0, 48)
+          : String(lItem.name || k);
+        conflictsOut.push({
+          type: type,
+          id: k,
+          title: title,
+          localMod: lMod,
+          remoteMod: rMod,
+          winner: winnerSide,
+          localCopy: lItem,
+          remoteCopy: rItem,
+          detectedAt: Date.now()
+        });
+      }
+      result.push(winner);
     });
-    return Array.from(map.values());
+
+    return { items: result, deletedCount: deletedCount };
   }
 
   function mergeReviewLogs(localLogs, remoteLogs) {
     var seen = new Set();
     var out = [];
     (localLogs || []).concat(remoteLogs || []).forEach(function (l) {
-      var key = String(l.cardId) + '_' + String(l.reviewedAt);
+      if (!l || l.cardId == null) return;
+      var key = String(l.cardId) + '_' + String(l.reviewedAt || 0) + '_' + String(l.rating || 0);
       if (!seen.has(key)) {
         seen.add(key);
         var copy = Object.assign({}, l);
@@ -65,26 +167,252 @@
     return out;
   }
 
-  function mergeSyncSnapshots(localSnap, remoteSnap) {
+  function mergeFsrsStateSmart(localFsrs, remoteFsrs, cardTombstones) {
+    var out = {};
+    var lObj = localFsrs && typeof localFsrs === 'object' ? localFsrs : {};
+    var rObj = remoteFsrs && typeof remoteFsrs === 'object' ? remoteFsrs : {};
+    var keys = new Set(Object.keys(lObj).concat(Object.keys(rObj)));
+    keys.forEach(function (k) {
+      if (cardTombstones && cardTombstones[k]) return;
+      var l = lObj[k];
+      var r = rObj[k];
+      if (!l) { out[k] = r; return; }
+      if (!r) { out[k] = l; return; }
+      var lTs = Number(l.lastReview || 0);
+      var rTs = Number(r.lastReview || 0);
+      out[k] = rTs > lTs ? r : l;
+    });
+    return out;
+  }
+
+  function mergeFsrsWeightsSmart(localW, remoteW, localUpdatedAt, remoteUpdatedAt) {
+    var lObj = localW && typeof localW === 'object' && !Array.isArray(localW) ? localW : {};
+    var rObj = remoteW && typeof remoteW === 'object' && !Array.isArray(remoteW) ? remoteW : {};
+    var remoteNewer = Number(remoteUpdatedAt || 0) > Number(localUpdatedAt || 0);
+    return remoteNewer ? Object.assign({}, lObj, rObj) : Object.assign({}, rObj, lObj);
+  }
+
+  function mergeSyncSnapshots(localSnap, remoteSnap, lastSyncAt) {
     if (!remoteSnap) return localSnap;
     if (!localSnap) return remoteSnap;
+
+    var tombstones = mergeTombstoneMaps(localSnap.tombstones, remoteSnap.tombstones);
+    var conflicts = [];
+
+    var decksRes = mergeCollectionWithTombstones('decks', localSnap.decks, remoteSnap.decks, 'id', tombstones.decks, lastSyncAt, conflicts);
+    var modelsRes = mergeCollectionWithTombstones('models', localSnap.models, remoteSnap.models, 'id', tombstones.models, lastSyncAt, conflicts);
+    var notesRes = mergeCollectionWithTombstones('notes', localSnap.notes, remoteSnap.notes, 'id', tombstones.notes, lastSyncAt, conflicts);
+    var cardsRes = mergeCollectionWithTombstones('cards', localSnap.cards, remoteSnap.cards, 'id', tombstones.cards, lastSyncAt, conflicts);
+
+    // Prune orphaned cards whose notes were deleted via tombstone
+    var liveNoteIds = new Set(notesRes.items.map(function (n) { return String(n.id); }));
+    var filteredCards = cardsRes.items.filter(function (c) {
+      if (tombstones.notes[String(c.nid)] && !liveNoteIds.has(String(c.nid))) {
+        tombstones.cards[String(c.id)] = tombstones.notes[String(c.nid)];
+        return false;
+      }
+      return true;
+    });
+
+    var mediaManifest = {};
+    var lMan = localSnap.mediaManifest || {};
+    var rMan = remoteSnap.mediaManifest || {};
+    var mediaKeys = new Set(Object.keys(lMan).concat(Object.keys(rMan)));
+    mediaKeys.forEach(function (name) {
+      var delTs = Number(tombstones.media[name] || 0);
+      var lm = lMan[name];
+      var rm = rMan[name];
+      if (lm && delTs >= Number(lm.updatedAt || 0)) lm = null;
+      if (rm && delTs >= Number(rm.updatedAt || 0)) rm = null;
+      if (!lm && !rm) return;
+      if (lm && !rm) mediaManifest[name] = lm;
+      else if (!lm && rm) mediaManifest[name] = rm;
+      else mediaManifest[name] = Number(rm.updatedAt || 0) > Number(lm.updatedAt || 0) ? rm : lm;
+    });
+
     return {
-      version: 1,
+      version: 2,
       profileId: localSnap.profileId || remoteSnap.profileId || 'default',
       updatedAt: Date.now(),
-      decks: mergeByNewerMod(localSnap.decks, remoteSnap.decks, 'id'),
-      models: mergeByNewerMod(localSnap.models, remoteSnap.models, 'id'),
-      notes: mergeByNewerMod(localSnap.notes, remoteSnap.notes, 'id'),
-      cards: mergeCardsSmart(localSnap.cards, remoteSnap.cards),
+      decks: decksRes.items,
+      models: modelsRes.items,
+      notes: notesRes.items,
+      cards: filteredCards,
       reviewLogs: mergeReviewLogs(localSnap.reviewLogs, remoteSnap.reviewLogs),
-      fsrsState: Object.assign({}, remoteSnap.fsrsState || {}, localSnap.fsrsState || {})
+      fsrsState: mergeFsrsStateSmart(localSnap.fsrsState, remoteSnap.fsrsState, tombstones.cards),
+      fsrsWeights: mergeFsrsWeightsSmart(localSnap.fsrsWeights, remoteSnap.fsrsWeights, localSnap.updatedAt, remoteSnap.updatedAt),
+      tombstones: tombstones,
+      mediaManifest: mediaManifest,
+      _meta: {
+        conflicts: conflicts,
+        deletedCounts: {
+          decks: decksRes.deletedCount,
+          notes: notesRes.deletedCount,
+          cards: cardsRes.deletedCount
+        }
+      }
     };
   }
 
+  // Pure planner for incremental media sync (handles new, same-name hash-updated, and tombstoned deletions)
+  function computeMediaSyncPlan(localMediaMeta, remoteFiles, mediaTombstones, mode) {
+    var tomb = mediaTombstones || {};
+    var localMap = new Map();
+    (localMediaMeta || []).forEach(function (m) {
+      if (m && m.name) localMap.set(m.name, m);
+    });
+    var remoteMap = new Map();
+    (remoteFiles || []).forEach(function (f) {
+      if (!f || !f.name) return;
+      var cleanName = f.name.startsWith('media__') ? f.name.slice(7) : f.name;
+      remoteMap.set(cleanName, f);
+    });
+
+    var toUpload = [];       // { name, existingFileId: string|null, reason }
+    var toDownload = [];     // { name, fileId, mimeType, reason }
+    var toDeleteRemote = []; // { name, fileId }
+    var toDeleteLocal = [];  // { name }
+
+    var allNames = new Set(Array.from(localMap.keys()).concat(Array.from(remoteMap.keys())));
+    allNames.forEach(function (name) {
+      var l = localMap.get(name) || null;
+      var r = remoteMap.get(name) || null;
+      var delTs = Number(tomb[name] || 0);
+      var lMod = l ? Number(l.updatedAt || 0) : 0;
+      var rMod = r && r.modifiedTime ? (Date.parse(r.modifiedTime) || 0) : 0;
+
+      if (delTs > 0 && delTs >= lMod && delTs >= rMod) {
+        if (r && mode !== 'download') toDeleteRemote.push({ name: name, fileId: r.id });
+        if (l && mode !== 'upload') toDeleteLocal.push({ name: name });
+        return;
+      }
+
+      if (l && !r) {
+        if (mode !== 'download') toUpload.push({ name: name, existingFileId: null, reason: 'new' });
+        else toDeleteLocal.push({ name: name });
+      } else if (!l && r) {
+        if (mode !== 'upload') toDownload.push({ name: name, fileId: r.id, mimeType: r.mimeType || 'application/octet-stream', reason: 'new' });
+      } else if (l && r) {
+        var rSize = Number(r.size || 0);
+        var lSize = Number(l.size || 0);
+        var rHash = r.appProperties && r.appProperties.sha256 ? r.appProperties.sha256 : null;
+        var lHash = l.hash || null;
+        var changed = (rHash && lHash) ? (rHash !== lHash) : (rSize > 0 && lSize > 0 && rSize !== lSize);
+        if (changed) {
+          if (mode === 'upload' || (mode === 'merge' && lMod >= rMod)) {
+            toUpload.push({ name: name, existingFileId: r.id, reason: 'updated' });
+          } else if (mode === 'download' || (mode === 'merge' && rMod > lMod)) {
+            toDownload.push({ name: name, fileId: r.id, mimeType: r.mimeType || 'application/octet-stream', reason: 'updated' });
+          }
+        }
+      }
+    });
+
+    return {
+      toUpload: toUpload,
+      toDownload: toDownload,
+      toDeleteRemote: toDeleteRemote,
+      toDeleteLocal: toDeleteLocal
+    };
+  }
+
+  // Paginated Google Drive file lister (handles nextPageToken across > 1000 files)
+  async function listAllDriveFilesPaginated(folderId, fetchJsonFn) {
+    var all = [];
+    var pageToken = '';
+    var q = encodeURIComponent("'" + folderId + "' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'");
+    var guard = 0;
+    do {
+      var url = 'https://www.googleapis.com/drive/v3/files?q=' + q +
+        '&pageSize=1000&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,md5Checksum,appProperties)' +
+        (pageToken ? '&pageToken=' + encodeURIComponent(pageToken) : '');
+      var data = await fetchJsonFn(url);
+      if (data && Array.isArray(data.files)) {
+        all = all.concat(data.files);
+      }
+      pageToken = data && data.nextPageToken ? data.nextPageToken : '';
+      guard++;
+    } while (pageToken && guard < 100);
+    return all;
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { mergeSyncSnapshots: mergeSyncSnapshots };
+    module.exports = {
+      mergeSyncSnapshots: mergeSyncSnapshots,
+      computeMediaSyncPlan: computeMediaSyncPlan,
+      listAllDriveFilesPaginated: listAllDriveFilesPaginated,
+      mergeReviewLogs: mergeReviewLogs
+    };
     return;
   }
+
+  // =========================================================================
+  // BROWSER TOMBSTONE TRACKER (Hooks into Dexie delete events)
+  // =========================================================================
+  function loadTombstones() {
+    try {
+      return normalizeTombstones(JSON.parse(localStorage.getItem(TOMBSTONES_KEY) || '{}'));
+    } catch (e) {
+      return normalizeTombstones({});
+    }
+  }
+  function saveTombstones(t) {
+    try { localStorage.setItem(TOMBSTONES_KEY, JSON.stringify(normalizeTombstones(t))); } catch (e) {}
+  }
+  function recordTombstone(table, key) {
+    if (key == null) return;
+    var t = loadTombstones();
+    if (!t[table]) t[table] = {};
+    t[table][String(key)] = Date.now();
+    saveTombstones(t);
+  }
+  function clearTombstone(table, key) {
+    if (key == null) return;
+    var t = loadTombstones();
+    if (t[table] && t[table][String(key)]) {
+      delete t[table][String(key)];
+      saveTombstones(t);
+    }
+  }
+
+  function loadConflicts() {
+    try { return JSON.parse(localStorage.getItem(CONFLICTS_KEY) || '[]') || []; } catch (e) { return []; }
+  }
+  function saveConflicts(list) {
+    try { localStorage.setItem(CONFLICTS_KEY, JSON.stringify((list || []).slice(-50))); } catch (e) {}
+  }
+
+  function attachTombstoneHooks() {
+    var db = window.__ANKI_DB__;
+    if (!db || db._ankiTombstoneHooksAttached) return;
+    db._ankiTombstoneHooksAttached = true;
+    ['decks', 'models', 'notes', 'cards', 'media'].forEach(function (tbl) {
+      if (!db[tbl] || typeof db[tbl].hook !== 'function') return;
+      try {
+        db[tbl].hook('deleting', function (primKey) {
+          if (window.__ANKI_GDRIVE_APPLYING__) return;
+          recordTombstone(tbl, primKey);
+        });
+        db[tbl].hook('creating', function (primKey, obj) {
+          if (window.__ANKI_GDRIVE_APPLYING__) return;
+          var k = primKey != null ? primKey : (obj && (obj.id != null ? obj.id : obj.name));
+          if (k != null) clearTombstone(tbl, k);
+        });
+      } catch (e) {}
+    });
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    var tries = 0;
+    var timer = setInterval(function () {
+      if (window.__ANKI_DB__) {
+        attachTombstoneHooks();
+        clearInterval(timer);
+      } else if (++tries > 40) {
+        clearInterval(timer);
+      }
+    }, 150);
+  });
 
   // =========================================================================
   // BROWSER GOOGLE DRIVE OAUTH 2.0 + DRIVE API v3 CLIENT
@@ -173,8 +501,9 @@
     return data.files && data.files.length > 0 ? data.files[0] : null;
   }
 
-  async function uploadFile(folderId, existingFileId, fileName, blobOrString, mimeType) {
+  async function uploadFile(folderId, existingFileId, fileName, blobOrString, mimeType, appProperties) {
     var metadata = existingFileId ? { name: fileName } : { name: fileName, parents: [folderId] };
+    if (appProperties) metadata.appProperties = appProperties;
     var form = new FormData();
     form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
     var payload = blobOrString instanceof Blob ? blobOrString : new Blob([blobOrString], { type: mimeType || 'application/json' });
@@ -187,13 +516,31 @@
     return await res.json();
   }
 
+  async function computeBlobSha256(blob) {
+    try {
+      if (!blob || !window.crypto || !window.crypto.subtle) return null;
+      var buf = await blob.arrayBuffer();
+      var digest = await window.crypto.subtle.digest('SHA-256', buf);
+      var bytes = new Uint8Array(digest);
+      var hex = '';
+      for (var i = 0; i < bytes.length; i++) {
+        hex += bytes[i].toString(16).padStart(2, '0');
+      }
+      return hex;
+    } catch (e) {
+      return null;
+    }
+  }
+
   async function exportLocalSnapshot() {
     var db = window.__ANKI_DB__;
     var prof = window.__ANKI_PROFILE__ || { id: 'default', name: '使用者 1' };
     var fsrsState = {};
+    var fsrsWeights = {};
     try { fsrsState = JSON.parse(localStorage.getItem('anki_ipad_fsrs_state_v1') || '{}') || {}; } catch (e) {}
+    try { fsrsWeights = JSON.parse(localStorage.getItem('anki_ipad_fsrs_weights_v1') || '{}') || {}; } catch (e) {}
     return {
-      version: 1,
+      version: 2,
       profileId: prof.id,
       profileName: prof.name,
       updatedAt: Date.now(),
@@ -202,69 +549,137 @@
       notes: await db.notes.toArray(),
       cards: await db.cards.toArray(),
       reviewLogs: await db.reviewLogs.toArray(),
-      fsrsState: fsrsState
+      fsrsState: fsrsState,
+      fsrsWeights: fsrsWeights,
+      tombstones: loadTombstones()
     };
   }
 
   async function applySnapshotToLocal(snap) {
     var db = window.__ANKI_DB__;
-    await db.transaction('rw', [db.decks, db.models, db.notes, db.cards, db.reviewLogs], async function () {
-      await db.decks.clear();
-      await db.models.clear();
-      await db.notes.clear();
-      await db.cards.clear();
-      await db.reviewLogs.clear();
-      if (snap.decks && snap.decks.length) await db.decks.bulkPut(snap.decks);
-      if (snap.models && snap.models.length) await db.models.bulkPut(snap.models);
-      if (snap.notes && snap.notes.length) await db.notes.bulkPut(snap.notes);
-      if (snap.cards && snap.cards.length) await db.cards.bulkPut(snap.cards);
-      if (snap.reviewLogs && snap.reviewLogs.length) await db.reviewLogs.bulkPut(snap.reviewLogs);
-    });
-    if (snap.fsrsState) {
-      try { localStorage.setItem('anki_ipad_fsrs_state_v1', JSON.stringify(snap.fsrsState)); } catch (e) {}
+    window.__ANKI_GDRIVE_APPLYING__ = true;
+    try {
+      await db.transaction('rw', [db.decks, db.models, db.notes, db.cards, db.reviewLogs], async function () {
+        await db.decks.clear();
+        await db.models.clear();
+        await db.notes.clear();
+        await db.cards.clear();
+        await db.reviewLogs.clear();
+        if (snap.decks && snap.decks.length) await db.decks.bulkPut(snap.decks);
+        if (snap.models && snap.models.length) await db.models.bulkPut(snap.models);
+        if (snap.notes && snap.notes.length) await db.notes.bulkPut(snap.notes);
+        if (snap.cards && snap.cards.length) await db.cards.bulkPut(snap.cards);
+        if (snap.reviewLogs && snap.reviewLogs.length) await db.reviewLogs.bulkPut(snap.reviewLogs);
+      });
+      if (snap.fsrsState) {
+        try { localStorage.setItem('anki_ipad_fsrs_state_v1', JSON.stringify(snap.fsrsState)); } catch (e) {}
+      }
+      if (snap.fsrsWeights && Object.keys(snap.fsrsWeights).length > 0) {
+        try { localStorage.setItem('anki_ipad_fsrs_weights_v1', JSON.stringify(snap.fsrsWeights)); } catch (e) {}
+      }
+      if (snap.tombstones) {
+        saveTombstones(snap.tombstones);
+      }
+    } finally {
+      window.__ANKI_GDRIVE_APPLYING__ = false;
     }
   }
 
-  async function syncMediaIncremental(folderId, mode, onStatus) {
+  async function syncMediaIncremental(folderId, mode, mediaTombstones, onStatus) {
     var db = window.__ANKI_DB__;
     var localMedia = await db.media.toArray();
-    var q = encodeURIComponent("'" + folderId + "' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'");
-    var r = await driveFetch('https://www.googleapis.com/drive/v3/files?q=' + q + '&pageSize=1000&fields=files(id,name,mimeType)');
-    var data = await r.json();
-    var remoteFiles = (data.files || []).filter(function (f) { return f.name.startsWith('media__'); });
-    var remoteByName = new Map(remoteFiles.map(function (f) { return [f.name.slice(7), f]; }));
-    var localByName = new Map(localMedia.map(function (m) { return [m.name, m]; }));
+    var localByName = new Map();
+    var localMeta = [];
+    for (var i = 0; i < localMedia.length; i++) {
+      var item = localMedia[i];
+      if (!item || !item.name) continue;
+      localByName.set(item.name, item);
+      var hash = item.blob ? await computeBlobSha256(item.blob) : null;
+      localMeta.push({
+        name: item.name,
+        size: item.blob ? item.blob.size : 0,
+        hash: hash,
+        updatedAt: Number(item.updatedAt || item.mod || 0)
+      });
+    }
 
-    var uploaded = 0, downloaded = 0;
-    if (mode !== 'download') {
-      for (var i = 0; i < localMedia.length; i++) {
-        var m = localMedia[i];
-        if (!remoteByName.has(m.name) && m.blob) {
-          onStatus('正在上傳媒體 (' + (uploaded + 1) + ')：' + m.name);
-          await uploadFile(folderId, null, 'media__' + m.name, m.blob, m.mimeType || 'application/octet-stream');
-          uploaded++;
-        }
+    onStatus('正在分頁讀取 Google 雲端媒體檔案清單...');
+    var allRemote = await listAllDriveFilesPaginated(folderId, async function (url) {
+      var r = await driveFetch(url);
+      return await r.json();
+    });
+    var remoteMedia = allRemote.filter(function (f) { return f.name && f.name.startsWith('media__'); });
+    var plan = computeMediaSyncPlan(localMeta, remoteMedia, mediaTombstones, mode);
+
+    var uploaded = 0, downloaded = 0, deleted = 0;
+
+    for (var u = 0; u < plan.toUpload.length; u++) {
+      var up = plan.toUpload[u];
+      var lm = localByName.get(up.name);
+      if (!lm || !lm.blob) continue;
+      onStatus('正在上傳媒體 (' + (uploaded + 1) + '/' + plan.toUpload.length + ')：' + up.name);
+      var sha = await computeBlobSha256(lm.blob);
+      await uploadFile(
+        folderId,
+        up.existingFileId,
+        'media__' + up.name,
+        lm.blob,
+        lm.mimeType || 'application/octet-stream',
+        sha ? { sha256: sha } : undefined
+      );
+      uploaded++;
+    }
+
+    for (var d = 0; d < plan.toDownload.length; d++) {
+      var dn = plan.toDownload[d];
+      onStatus('正在下載媒體 (' + (downloaded + 1) + '/' + plan.toDownload.length + ')：' + dn.name);
+      var dl = await driveFetch('https://www.googleapis.com/drive/v3/files/' + dn.fileId + '?alt=media');
+      var blob = await dl.blob();
+      window.__ANKI_GDRIVE_APPLYING__ = true;
+      try {
+        await db.media.put({
+          name: dn.name,
+          blob: blob,
+          mimeType: blob.type || dn.mimeType || 'application/octet-stream',
+          updatedAt: Date.now()
+        });
+      } finally {
+        window.__ANKI_GDRIVE_APPLYING__ = false;
+      }
+      downloaded++;
+    }
+
+    for (var dr = 0; dr < plan.toDeleteRemote.length; dr++) {
+      var delR = plan.toDeleteRemote[dr];
+      onStatus('正在清理雲端已刪除媒體：' + delR.name);
+      await driveFetch('https://www.googleapis.com/drive/v3/files/' + delR.fileId, { method: 'DELETE' });
+      deleted++;
+    }
+
+    if (plan.toDeleteLocal.length > 0) {
+      window.__ANKI_GDRIVE_APPLYING__ = true;
+      try {
+        await db.media.bulkDelete(plan.toDeleteLocal.map(function (x) { return x.name; }));
+        deleted += plan.toDeleteLocal.length;
+      } finally {
+        window.__ANKI_GDRIVE_APPLYING__ = false;
       }
     }
-    if (mode !== 'upload') {
-      var entries = Array.from(remoteByName.entries());
-      for (var j = 0; j < entries.length; j++) {
-        var name = entries[j][0], file = entries[j][1];
-        if (!localByName.has(name)) {
-          onStatus('正在下載媒體 (' + (downloaded + 1) + ')：' + name);
-          var dl = await driveFetch('https://www.googleapis.com/drive/v3/files/' + file.id + '?alt=media');
-          var blob = await dl.blob();
-          await db.media.put({ name: name, blob: blob, mimeType: blob.type || file.mimeType || 'application/octet-stream' });
-          downloaded++;
-        }
-      }
-    }
-    return { uploaded: uploaded, downloaded: downloaded };
+
+    return { uploaded: uploaded, downloaded: downloaded, deleted: deleted };
   }
 
   async function runGoogleDriveSync(mode, clientId, includeMedia, onStatus) {
     onStatus('正在連線至你的 Google 帳號...');
     await requestAccessToken(clientId);
+
+    // Save a recoverable local auto-backup before modifying local DB
+    if (mode !== 'upload' && typeof window.__ANKI_CREATE_AUTO_BACKUP__ === 'function') {
+      try {
+        onStatus('同步前自動建立本機安全備份...');
+        await window.__ANKI_CREATE_AUTO_BACKUP__('Google Drive 同步前安全備份');
+      } catch (e) {}
+    }
 
     onStatus('正在定位 Google 雲端硬碟同步資料夾 (' + FOLDER_NAME + ')...');
     var folderId = await ensureSyncFolder();
@@ -272,6 +687,7 @@
     var dbFileName = 'anki_db_' + prof.id + '.json';
     var remoteMeta = await findFileInFolder(folderId, dbFileName);
 
+    var cfg = loadCfg();
     var localSnap = await exportLocalSnapshot();
     var remoteSnap = null;
     if (remoteMeta && mode !== 'upload') {
@@ -281,9 +697,10 @@
     }
 
     var finalSnap;
+    var conflicts = [];
     if (mode === 'upload') {
       finalSnap = localSnap;
-      onStatus('正在上傳本機牌組與進度至 Google 雲端...');
+      onStatus('正在上傳本機牌組、排程與 FSRS 權重至 Google 雲端...');
       await uploadFile(folderId, remoteMeta ? remoteMeta.id : null, dbFileName, JSON.stringify(finalSnap), 'application/json');
     } else if (mode === 'download') {
       if (!remoteSnap) throw new Error('Google 雲端資料夾中尚未找到此設定檔的備份檔');
@@ -291,29 +708,37 @@
       onStatus('正在將雲端資料寫入本機...');
       await applySnapshotToLocal(finalSnap);
     } else {
-      onStatus('正在進行雙向智慧合併（保留最新複習進度）...');
-      finalSnap = mergeSyncSnapshots(localSnap, remoteSnap);
-      await applySnapshotToLocal(finalSnap);
+      onStatus('正在進行雙向智慧合併（含刪除墓碑、衝突偵測與 FSRS 狀態合併）...');
+      finalSnap = mergeSyncSnapshots(localSnap, remoteSnap, cfg.lastSyncAt || 0);
+      conflicts = (finalSnap._meta && finalSnap._meta.conflicts) || [];
+      if (conflicts.length > 0) {
+        saveConflicts(loadConflicts().concat(conflicts));
+      }
+      var cleanToUpload = Object.assign({}, finalSnap);
+      delete cleanToUpload._meta;
+      await applySnapshotToLocal(cleanToUpload);
       onStatus('正在將合併結果寫回 Google 雲端...');
-      await uploadFile(folderId, remoteMeta ? remoteMeta.id : null, dbFileName, JSON.stringify(finalSnap), 'application/json');
+      await uploadFile(folderId, remoteMeta ? remoteMeta.id : null, dbFileName, JSON.stringify(cleanToUpload), 'application/json');
     }
 
-    var mediaRes = { uploaded: 0, downloaded: 0 };
+    var mediaRes = { uploaded: 0, downloaded: 0, deleted: 0 };
     if (includeMedia) {
-      mediaRes = await syncMediaIncremental(folderId, mode, onStatus);
+      var mediaTombs = (finalSnap.tombstones && finalSnap.tombstones.media) || {};
+      mediaRes = await syncMediaIncremental(folderId, mode, mediaTombs, onStatus);
     }
 
-    var cfg = loadCfg();
     cfg.clientId = clientId;
     cfg.lastSyncAt = Date.now();
     saveCfg(cfg);
 
     return {
-      decks: finalSnap.decks.length,
-      notes: finalSnap.notes.length,
-      cards: finalSnap.cards.length,
+      decks: (finalSnap.decks || []).length,
+      notes: (finalSnap.notes || []).length,
+      cards: (finalSnap.cards || []).length,
+      conflicts: conflicts.length,
       mediaUploaded: mediaRes.uploaded,
-      mediaDownloaded: mediaRes.downloaded
+      mediaDownloaded: mediaRes.downloaded,
+      mediaDeleted: mediaRes.deleted
     };
   }
 
@@ -340,9 +765,12 @@
     var accent = '#2f65d6';
 
     var cfg = loadCfg();
+    var prefs = window.__ANKI_PREFS__ || {};
+    var defaultMediaChecked = prefs.syncAudioImages !== false;
     var prof = window.__ANKI_PROFILE__ || { id: 'default', name: '使用者 1' };
     var lastSyncStr = cfg.lastSyncAt ? new Date(cfg.lastSyncAt).toLocaleString('zh-TW') : '尚未同步';
     var origin = window.location.origin;
+    var savedConflicts = loadConflicts();
 
     var ov = document.createElement('div');
     ov.id = 'anki-gdrive-sync-modal';
@@ -350,7 +778,21 @@
     ov.onclick = function (e) { if (e.target === ov) ov.remove(); };
 
     var win = document.createElement('div');
-    win.style.cssText = 'width:100%;max-width:580px;max-height:88vh;background:' + bgWin + ';color:' + text + ';border:1px solid ' + border + ';border-radius:8px;box-shadow:0 18px 48px rgba(0,0,0,0.45);display:flex;flex-direction:column;overflow:hidden;';
+    win.style.cssText = 'width:100%;max-width:600px;max-height:88vh;background:' + bgWin + ';color:' + text + ';border:1px solid ' + border + ';border-radius:8px;box-shadow:0 18px 48px rgba(0,0,0,0.45);display:flex;flex-direction:column;overflow:hidden;';
+
+    var conflictHtml = savedConflicts.length > 0
+      ? '<div style="background:' + bgPanel + ';border:1px solid #f59e0b;border-radius:6px;padding:10px 12px;margin-bottom:12px;font-size:12px;">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">' +
+            '<strong style="color:#f59e0b;">⚠️ 最近同步衝突紀錄（共 ' + savedConflicts.length + ' 筆）</strong>' +
+            '<button type="button" id="gd-clear-conflicts" style="padding:2px 8px;font-size:11px;border-radius:4px;border:1px solid ' + border + ';background:' + bgBtn + ';color:' + text + ';cursor:pointer;">清除紀錄</button>' +
+          '</div>' +
+          '<div style="color:' + muted + ';max-height:90px;overflow-y:auto;line-height:1.5;">' +
+            savedConflicts.slice(-5).reverse().map(function (cf) {
+              return '• [' + esc(cf.type) + '] ' + esc(cf.title) + ' — 以' + (cf.winner === 'remote' ? '雲端' : '本機') + '較新版本為主';
+            }).join('<br/>') +
+          '</div>' +
+        '</div>'
+      : '';
 
     win.innerHTML =
       '<div style="padding:10px 14px;background:' + bgTitle + ';border-bottom:1px solid ' + border + ';display:flex;align-items:center;justify-content:space-between;flex-shrink:0;">' +
@@ -366,25 +808,30 @@
           '<label style="display:block;font-size:12px;color:' + muted + ';margin-bottom:4px;">Google OAuth 用戶端 ID (Web Client ID)</label>' +
           '<input type="text" id="gd-client-id" placeholder="例如：1234567890-xxxx.apps.googleusercontent.com" value="' + esc(cfg.clientId || '') + '" style="width:100%;padding:6px 10px;font-size:12px;border-radius:5px;border:1px solid ' + border + ';background:' + bgInput + ';color:' + text + ';outline:none;margin-bottom:8px;" />' +
           '<label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;">' +
-            '<input type="checkbox" id="gd-media" checked style="accent-color:' + accent + ';" />' +
-            '<span>同步圖片與音訊媒體檔（增量同步：只上傳/下載缺漏檔案）</span>' +
+            '<input type="checkbox" id="gd-media" ' + (defaultMediaChecked ? 'checked' : '') + ' style="accent-color:' + accent + ';" />' +
+            '<span>同步圖片與音訊媒體檔（支援分頁清單、SHA-256 異動更新與刪除同步）</span>' +
           '</label>' +
-          '<details style="margin-top:8px;font-size:12px;color:' + muted + ';">' +
-            '<summary style="cursor:pointer;color:' + accent + ';">第一次使用？3 步驟免費取得自己的 Google Client ID</summary>' +
-            '<ol style="margin:6px 0 0 18px;padding:0;line-height:1.6;">' +
-              '<li>前往 Google Cloud Console 建立免費專案並啟用 <strong>Google Drive API</strong>。</li>' +
-              '<li>在「憑證 → 建立憑證 → OAuth 用戶端 ID（網頁應用程式）」的「已授權的 JavaScript 來源」填入：<code>' + esc(origin) + '</code>。</li>' +
-              '<li>將產生的 Client ID 貼回上方欄位即可，資料會存在你自己雲端的 <code>' + FOLDER_NAME + '</code> 資料夾，不經由任何第三方伺服器。</li>' +
+          '<details open style="margin-top:8px;font-size:12px;color:' + muted + ';">' +
+            '<summary style="cursor:pointer;color:' + accent + ';font-weight:600;">設定教學：4 步驟取得免費 Google OAuth Client ID（含目前網域複製）</summary>' +
+            '<ol style="margin:6px 0 0 18px;padding:0;line-height:1.65;">' +
+              '<li>前往 <strong>Google Cloud Console</strong> 建立專案並啟用 <strong>Google Drive API</strong>。</li>' +
+              '<li>設定「OAuth 同意畫面」（External），在「測試使用者」加入你的 Gmail。</li>' +
+              '<li>在「憑證 → 建立憑證 → OAuth 用戶端 ID（網頁應用程式）」的「已授權的 JavaScript 來源」貼入：<br/>' +
+                '<code id="gd-origin-code" style="padding:2px 6px;border-radius:4px;background:' + bgInput + ';border:1px solid ' + border + ';">' + esc(origin) + '</code> ' +
+                '<button type="button" id="gd-copy-origin" style="padding:2px 8px;font-size:11px;border-radius:4px;border:1px solid ' + border + ';background:' + bgBtn + ';color:' + text + ';cursor:pointer;">複製網域</button></li>' +
+              '<li>將產生的 Client ID 貼回上方欄位即可，資料直接存於你的雲端 <code>' + FOLDER_NAME + '</code> 資料夾。</li>' +
             '</ol>' +
+            '<div style="margin-top:8px;padding:7px 9px;border-radius:5px;border:1px solid ' + border + ';background:' + bgInput + ';font-size:11px;line-height:1.5;">' +
+              '<strong>同步機制說明：</strong>已內建刪除墓碑（避免已刪卡片復活）、雙向衝突偵測、FSRS 狀態／19 項權重同步與同步前本機自動備份。因 AnkiWeb 為官方私有協議，若需與桌面 Anki 交換排程請使用 <code>.apkg</code> / <code>.colpkg</code>。' +
+            '</div>' +
           '</details>' +
         '</div>' +
-
+        conflictHtml +
         '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:12px;">' +
           '<button type="button" data-gd-mode="merge" style="padding:9px 12px;font-size:13px;font-weight:600;border-radius:6px;border:none;background:' + accent + ';color:#fff;cursor:pointer;">🔄 智慧雙向同步</button>' +
           '<button type="button" data-gd-mode="upload" style="padding:9px 12px;font-size:12px;border-radius:6px;border:1px solid ' + border + ';background:' + bgBtn + ';color:' + text + ';cursor:pointer;">⬆️ 上傳覆蓋雲端</button>' +
           '<button type="button" data-gd-mode="download" style="padding:9px 12px;font-size:12px;border-radius:6px;border:1px solid ' + border + ';background:' + bgBtn + ';color:' + text + ';cursor:pointer;">⬇️ 下載覆蓋本機</button>' +
         '</div>' +
-
         '<div id="gd-status" style="padding:10px 12px;border-radius:6px;background:' + bgPanel + ';border:1px solid ' + border + ';font-size:12px;color:' + muted + ';min-height:40px;">選擇上方同步模式以開始，或使用下方本機快照備份。</div>' +
       '</div>' +
       '<div style="padding:10px 16px;background:' + bgTitle + ';border-top:1px solid ' + border + ';display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;flex-shrink:0;">' +
@@ -404,6 +851,25 @@
       statusEl.textContent = msg;
     }
 
+    var clearConfBtn = win.querySelector('#gd-clear-conflicts');
+    if (clearConfBtn) {
+      clearConfBtn.onclick = function () {
+        saveConflicts([]);
+        openGoogleDriveSyncModal(openLocalImportCb);
+      };
+    }
+
+    var copyOriginBtn = win.querySelector('#gd-copy-origin');
+    if (copyOriginBtn) {
+      copyOriginBtn.onclick = function () {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(origin).then(function () {
+            setStatus('已複製目前網域：' + origin + '，請貼到 Google Cloud Console 的「已授權的 JavaScript 來源」。', false);
+          }).catch(function () {});
+        }
+      };
+    }
+
     win.querySelector('#gd-x').onclick = function () { ov.remove(); };
     win.querySelector('#gd-close').onclick = function () { ov.remove(); };
     win.querySelector('#gd-import-apkg').onclick = function () {
@@ -417,14 +883,14 @@
       a.href = URL.createObjectURL(blob);
       a.download = 'anki_sync_' + prof.id + '_' + new Date().toISOString().slice(0, 10) + '.json';
       a.click();
-      setStatus('已下載本機 JSON 同步快照（不含圖片媒體，可手動存至任何雲端）。');
+      setStatus('已下載本機 JSON 同步快照（含 FSRS 權重、狀態與刪除墓碑）。');
     };
 
     win.querySelectorAll('[data-gd-mode]').forEach(function (btn) {
       btn.onclick = async function () {
         var cid = (win.querySelector('#gd-client-id').value || '').trim();
         if (!cid) {
-          setStatus('請先填入 Google OAuth Web Client ID（可展開上方 3 步驟說明取得）。', true);
+          setStatus('請先填入 Google OAuth Web Client ID（可展開上方 4 步驟說明取得）。', true);
           win.querySelector('#gd-client-id').focus();
           return;
         }
@@ -432,8 +898,9 @@
         var mode = btn.getAttribute('data-gd-mode');
         try {
           var res = await runGoogleDriveSync(mode, cid, incMedia, function (m) { setStatus(m, false); });
-          setStatus('✅ 同步完成！共 ' + res.decks + ' 個牌組、' + res.notes + ' 則筆記、' + res.cards + ' 張卡片（媒體上傳 ' + res.mediaUploaded + ' / 下載 ' + res.mediaDownloaded + '）。即將重新整理...', false);
-          setTimeout(function () { window.location.reload(); }, 1200);
+          var confNote = res.conflicts > 0 ? '（偵測到 ' + res.conflicts + ' 筆同時修改衝突，已保留較新版並留存紀錄）' : '';
+          setStatus('✅ 同步完成！共 ' + res.decks + ' 個牌組、' + res.notes + ' 則筆記、' + res.cards + ' 張卡片（媒體上傳 ' + res.mediaUploaded + ' / 下載 ' + res.mediaDownloaded + ' / 清理 ' + res.mediaDeleted + '）' + confNote + '。即將重新整理...', false);
+          setTimeout(function () { window.location.reload(); }, 1400);
         } catch (err) {
           setStatus('❌ ' + (err && err.message ? err.message : String(err)), true);
         }

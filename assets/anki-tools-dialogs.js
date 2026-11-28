@@ -1,9 +1,211 @@
 (function () {
   'use strict';
 
+  // =========================================================================
+  // PURE DATABASE INTEGRITY AUDIT & REPAIR PLANNER (Testable in Node.js)
+  // =========================================================================
+  function auditDatabaseIntegrity(data) {
+    var decks = Array.isArray(data && data.decks) ? data.decks : [];
+    var models = Array.isArray(data && data.models) ? data.models : [];
+    var notes = Array.isArray(data && data.notes) ? data.notes : [];
+    var cards = Array.isArray(data && data.cards) ? data.cards : [];
+    var media = Array.isArray(data && data.media) ? data.media : [];
+
+    var deckIds = new Set(decks.map(function (d) { return d.id; }));
+    var modelIds = new Set(models.map(function (m) { return m.id; }));
+    var noteIds = new Set(notes.map(function (n) { return n.id; }));
+    var mediaNames = new Set(media.map(function (m) { return m.name; }));
+
+    var orphanNoteCards = [];
+    var orphanDeckCards = [];
+    var corruptScheduleCards = [];
+    var orphanModelNotes = [];
+    var emptyFieldNotes = [];
+    var missingMediaRefs = new Set();
+
+    var imgRe = /<img[^>]+src=["']([^"']+)["']/gi;
+    var sndRe = /\[sound:([^\]]+)\]/gi;
+
+    notes.forEach(function (n) {
+      if (!modelIds.has(n.mid)) {
+        orphanModelNotes.push(n.id);
+      }
+      if (!Array.isArray(n.flds) || n.flds.length === 0 || n.flds.every(function (f) { return String(f || '').trim() === ''; })) {
+        emptyFieldNotes.push(n.id);
+      }
+      var joined = Array.isArray(n.flds) ? n.flds.join(' ') : '';
+      var m;
+      imgRe.lastIndex = 0;
+      while ((m = imgRe.exec(joined)) !== null) {
+        var src = m[1].trim();
+        if (!/^https?:|^data:|^blob:/i.test(src)) {
+          try { src = decodeURIComponent(src); } catch (e) {}
+          var clean = src.replace(/^[./\\]+/, '');
+          if (clean && !mediaNames.has(clean)) missingMediaRefs.add(clean);
+        }
+      }
+      sndRe.lastIndex = 0;
+      while ((m = sndRe.exec(joined)) !== null) {
+        var sName = m[1].trim();
+        if (sName && !mediaNames.has(sName)) missingMediaRefs.add(sName);
+      }
+    });
+
+    cards.forEach(function (c) {
+      if (!noteIds.has(c.nid)) {
+        orphanNoteCards.push(c.id);
+      }
+      if (!deckIds.has(c.did)) {
+        orphanDeckCards.push(c.id);
+      }
+      var numFields = ['ivl', 'due', 'factor', 'queue', 'reps', 'lapses'];
+      var badSched = numFields.some(function (f) {
+        var v = c[f];
+        return v !== undefined && (typeof v !== 'number' || !Number.isFinite(v));
+      }) || (typeof c.ivl === 'number' && c.ivl < 0);
+      if (badSched) {
+        corruptScheduleCards.push(c.id);
+      }
+    });
+
+    var missingMediaList = Array.from(missingMediaRefs).sort();
+    var totalIssues = orphanNoteCards.length + orphanDeckCards.length + corruptScheduleCards.length +
+      orphanModelNotes.length + emptyFieldNotes.length + missingMediaList.length;
+
+    return {
+      counts: {
+        decks: decks.length,
+        models: models.length,
+        notes: notes.length,
+        cards: cards.length,
+        media: media.length
+      },
+      issues: {
+        orphanNoteCards: orphanNoteCards,
+        orphanDeckCards: orphanDeckCards,
+        corruptScheduleCards: corruptScheduleCards,
+        orphanModelNotes: orphanModelNotes,
+        emptyFieldNotes: emptyFieldNotes,
+        missingMediaRefs: missingMediaList
+      },
+      totalIssues: totalIssues,
+      repairableCount: orphanNoteCards.length + orphanDeckCards.length + corruptScheduleCards.length + orphanModelNotes.length,
+      healthy: totalIssues === 0
+    };
+  }
+
+  function buildDatabaseRepairPlan(data) {
+    var report = auditDatabaseIntegrity(data);
+    var decks = Array.isArray(data && data.decks) ? data.decks : [];
+    var models = Array.isArray(data && data.models) ? data.models : [];
+    var notes = Array.isArray(data && data.notes) ? data.notes : [];
+    var cards = Array.isArray(data && data.cards) ? data.cards : [];
+
+    var now = Date.now();
+    var nowSec = Math.floor(now / 1000);
+    var recoveryDeck = decks[0] || { id: now, name: '修復恢復牌組 (Recovered)', description: '由檢查資料庫自動建立', createdAt: nowSec };
+    var needRecoveryDeck = !decks[0] && report.issues.orphanDeckCards.length > 0;
+    var recoveryModel = models[0] || {
+      id: now + 1,
+      name: '基本問答 (Recovered)',
+      type: 0,
+      flds: [{ name: '正面', ord: 0 }, { name: '背面', ord: 1 }],
+      tmpls: [{ name: '卡片 1', ord: 0, qfmt: '{{正面}}', afmt: '{{背面}}' }],
+      css: '.card { font-family: -apple-system, sans-serif; text-align: center; }'
+    };
+    var needRecoveryModel = !models[0] && report.issues.orphanModelNotes.length > 0;
+
+    var orphanNoteSet = new Set(report.issues.orphanNoteCards);
+    var orphanDeckSet = new Set(report.issues.orphanDeckCards);
+    var corruptSchedSet = new Set(report.issues.corruptScheduleCards);
+    var orphanModelSet = new Set(report.issues.orphanModelNotes);
+
+    var deleteCardIds = report.issues.orphanNoteCards.slice();
+    var updatedCards = [];
+    cards.forEach(function (c) {
+      if (orphanNoteSet.has(c.id)) return;
+      var dirty = false;
+      var next = Object.assign({}, c);
+      if (orphanDeckSet.has(c.id)) {
+        next.did = recoveryDeck.id;
+        dirty = true;
+      }
+      if (corruptSchedSet.has(c.id)) {
+        if (!Number.isFinite(next.ivl) || next.ivl < 0) next.ivl = 0;
+        if (!Number.isFinite(next.due)) next.due = nowSec;
+        if (!Number.isFinite(next.factor) || next.factor < 1300) next.factor = 2500;
+        if (!Number.isFinite(next.queue)) next.queue = 0;
+        if (!Number.isFinite(next.reps) || next.reps < 0) next.reps = 0;
+        if (!Number.isFinite(next.lapses) || next.lapses < 0) next.lapses = 0;
+        next.mod = nowSec;
+        dirty = true;
+      }
+      if (dirty) updatedCards.push(next);
+    });
+
+    var updatedNotes = [];
+    notes.forEach(function (n) {
+      if (orphanModelSet.has(n.id)) {
+        updatedNotes.push(Object.assign({}, n, { mid: recoveryModel.id, mod: nowSec }));
+      }
+    });
+
+    return {
+      report: report,
+      createDeck: needRecoveryDeck ? recoveryDeck : null,
+      createModel: needRecoveryModel ? recoveryModel : null,
+      deleteCardIds: deleteCardIds,
+      updatedCards: updatedCards,
+      updatedNotes: updatedNotes
+    };
+  }
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+      auditDatabaseIntegrity: auditDatabaseIntegrity,
+      buildDatabaseRepairPlan: buildDatabaseRepairPlan
+    };
+    return;
+  }
+
   var ADDONS_KEY = 'anki_ipad_addons_v1';
 
   var DEFAULT_ADDONS = [
+    {
+      id: 'html-sanitizer',
+      name: '卡片 HTML 安全消毒引擎 (DOMPurify)',
+      enabled: true,
+      desc: '過濾匯入 .apkg 中的惡意腳本與不安全連結，防止 XSS 攻擊同時保留卡片格式與圖片遮蔽。',
+      url: 'https://github.com/cure53/DOMPurify'
+    },
+    {
+      id: 'math-latex',
+      name: '離線數學公式渲染引擎 (KaTeX)',
+      enabled: true,
+      desc: '支援 \\(...\\)、\\[...\\]、$$...$$、[$]...[/$] 與 [latex]...[/latex] 離線渲染，無需連網。',
+      url: 'https://katex.org/'
+    },
+    {
+      id: 'fsrs-optimizer',
+      name: 'FSRS-5 個人化參數優化器',
+      enabled: true,
+      desc: '依本機複習歷史優化 19 項 FSRS-5 權重，並支援 revlog.csv 匯出與外部權重匯入。',
+      url: 'https://github.com/open-spaced-repetition/fsrs4anki'
+    },
+    {
+      id: 'io-studio',
+      name: '圖片遮擋編輯器 (Image Occlusion Studio)',
+      enabled: true,
+      desc: '直接在瀏覽器上傳或貼上圖片並拉框建立遮擋記憶卡（支援全部隱藏／單一隱藏模式）。',
+      url: 'https://docs.ankiweb.net/editing.html#image-occlusion'
+    },
+    {
+      id: 'voice-recorder',
+      name: '麥克風錄音模組 (MediaRecorder)',
+      enabled: true,
+      desc: '直接錄製發音存入本機 IndexedDB 媒體庫並自動插入 [sound:...] 標籤。',
+      url: 'https://docs.ankiweb.net/media.html'
+    },
     {
       id: 'zstd-decoder',
       name: 'Zstandard (.anki21b) 解壓核心',
@@ -15,15 +217,8 @@
       id: 'smart-apkg-merge',
       name: 'APKG 智慧比對與合併更新',
       enabled: true,
-      desc: '匯入新版 .apkg 時依 GUID 與首欄自動比對更新，保留既有 SM-2 進度。',
+      desc: '匯入新版 .apkg 時依 GUID 與首欄自動比對更新，保留既有排程進度。',
       url: 'https://docs.ankiweb.net/importing/packaged-decks.html'
-    },
-    {
-      id: 'io-align',
-      name: '圖片遮蔽 (Image Occlusion) 對位引擎',
-      enabled: true,
-      desc: '自動修正翻面捲動與 .io-inner 百分比遮蔽框對位。',
-      url: 'https://docs.ankiweb.net/editing.html#image-occlusion'
     },
     {
       id: 'web-speech-tts',
@@ -39,7 +234,13 @@
       var raw = localStorage.getItem(ADDONS_KEY);
       if (raw) {
         var parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          var byId = new Map(parsed.map(function (a) { return [a.id, a]; }));
+          return DEFAULT_ADDONS.map(function (def) {
+            var saved = byId.get(def.id);
+            return saved ? Object.assign({}, def, { enabled: saved.enabled !== false }) : Object.assign({}, def);
+          });
+        }
       }
     } catch (e) {}
     return DEFAULT_ADDONS.map(function (a) { return Object.assign({}, a); });
@@ -232,7 +433,9 @@
       }).join('');
 
       shell.body.innerHTML =
-        '<div style="font-size:12px;color:' + c.muted + ';margin-bottom:8px;">更動將在 Anki 重新啟動後生效。</div>' +
+        '<div style="font-size:12px;color:' + c.muted + ';margin-bottom:8px;line-height:1.5;background:' + c.bgList + ';border:1px solid ' + c.border + ';border-radius:5px;padding:7px 10px;">' +
+          '<strong>說明：</strong>本網頁版（PWA）無法執行桌面版 Python 附加元件（<code>.ankiaddon</code>）。下方清單為本 App 內建之 JavaScript 擴充模組，切換狀態後即時或重新載入生效。' +
+        '</div>' +
         '<div style="display:grid;grid-template-columns:1fr 148px;gap:12px;flex:1;min-height:320px;">' +
           '<div style="background:' + c.bgList + ';border:1px solid ' + c.border + ';border-radius:6px;overflow-y:auto;">' +
             (listHtml || '<div style="padding:16px;color:' + c.muted + ';font-size:12px;">尚無附加元件</div>') +
@@ -395,6 +598,110 @@
     await render();
   }
 
+  // =========================================================================
+  // 3B. 檢查資料庫 (Real IndexedDB Integrity Audit & Safe Auto-Repair)
+  // =========================================================================
+  async function openCheckDatabaseDialog() {
+    var shell = makeModalShell('anki-check-db-dlg', '檢查資料庫完整性 (Check Database)', 640);
+    var c = shell.c;
+    var db = window.__ANKI_DB__;
+    if (!db) {
+      shell.body.innerHTML = '<div style="padding:20px;color:#ef4444;font-size:13px;">無法存取本機資料庫</div>';
+      return;
+    }
+    shell.body.innerHTML = '<div style="padding:24px;text-align:center;color:' + c.muted + ';font-size:13px;">正在掃描牌組、筆記類型、筆記、卡片排程與媒體索引...</div>';
+
+    async function runCheck() {
+      var data = {
+        decks: await db.decks.toArray(),
+        models: await db.models.toArray(),
+        notes: await db.notes.toArray(),
+        cards: await db.cards.toArray(),
+        media: await db.media.toArray()
+      };
+      var plan = buildDatabaseRepairPlan(data);
+      var r = plan.report;
+      var iss = r.issues;
+
+      var rowsHtml = [
+        ['孤立卡片（指向不存在的筆記 nid）', iss.orphanNoteCards.length, '修復將安全移除無法還原之孤立卡片'],
+        ['無效牌組參照（卡片 did 不存在）', iss.orphanDeckCards.length, '修復將移至現有牌組或恢復牌組'],
+        ['無效筆記類型參照（筆記 mid 不存在）', iss.orphanModelNotes.length, '修復將重新指派至預設基本筆記類型'],
+        ['異常排程數值（NaN / 負間隔）', iss.corruptScheduleCards.length, '修復將正規化 ivl / due / factor'],
+        ['完全空白之筆記欄位', iss.emptyFieldNotes.length, '建議於卡片瀏覽器中檢視或刪除'],
+        ['遺失之媒體檔案引用', iss.missingMediaRefs.length, '可透過「檢查媒體檔」檢視明細']
+      ].map(function (row) {
+        var bad = row[1] > 0;
+        return '<tr style="border-bottom:1px solid ' + c.border + ';">' +
+          '<td style="padding:7px 8px;">' + esc(row[0]) + '</td>' +
+          '<td style="padding:7px 8px;text-align:center;font-weight:700;color:' + (bad ? '#f59e0b' : '#10b981') + ';">' + (bad ? (row[1] + ' 筆') : '正常 (0)') + '</td>' +
+          '<td style="padding:7px 8px;font-size:11px;color:' + c.muted + ';">' + esc(row[2]) + '</td>' +
+        '</tr>';
+      }).join('');
+
+      shell.body.innerHTML =
+        '<div style="display:flex;flex-direction:column;gap:12px;overflow-y:auto;flex:1;min-height:0;font-size:13px;">' +
+          '<div style="padding:10px 12px;border-radius:6px;background:' + c.bgList + ';border:1px solid ' + (r.healthy ? '#10b981' : '#f59e0b') + ';line-height:1.6;">' +
+            (r.healthy
+              ? '<strong style="color:#10b981;">✅ 資料庫完整性掃描完成：未發現孤立參照或異常排程資料。</strong>'
+              : '<strong style="color:#f59e0b;">⚠️ 掃描發現 ' + r.totalIssues + ' 項異常（其中 ' + r.repairableCount + ' 項可一鍵自動安全修復）。</strong>') +
+            '<div style="font-size:12px;color:' + c.muted + ';margin-top:4px;">' +
+              '牌組 ' + r.counts.decks + ' 個 · 筆記類型 ' + r.counts.models + ' 種 · 筆記 ' + r.counts.notes + ' 則 · 卡片 ' + r.counts.cards + ' 張 · 媒體檔 ' + r.counts.media + ' 個' +
+            '</div>' +
+          '</div>' +
+          '<div style="background:' + c.bgList + ';border:1px solid ' + c.border + ';border-radius:6px;overflow:hidden;">' +
+            '<table style="width:100%;border-collapse:collapse;font-size:12px;">' +
+              '<thead><tr style="border-bottom:1px solid ' + c.border + ';color:' + c.muted + ';"><th style="text-align:left;padding:7px 8px;">檢查項目</th><th style="padding:7px 8px;">結果</th><th style="text-align:left;padding:7px 8px;">處理方式</th></tr></thead>' +
+              '<tbody>' + rowsHtml + '</tbody>' +
+            '</table>' +
+          '</div>' +
+          '<div id="cdb-status" style="font-size:12px;color:' + c.muted + ';">每次自動修復前皆會先寫入一筆本機自動備份快照，方便隨時還原。</div>' +
+        '</div>' +
+        '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;flex-shrink:0;">' +
+          '<button type="button" id="cdb-rescan" style="padding:6px 14px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">重新掃描</button>' +
+          (r.repairableCount > 0
+            ? '<button type="button" id="cdb-repair" style="padding:6px 16px;font-size:13px;font-weight:600;border-radius:5px;border:none;background:' + c.accent + ';color:#fff;cursor:pointer;">自動修復 (' + r.repairableCount + ' 項)</button>'
+            : '') +
+          '<button type="button" id="cdb-close" style="padding:6px 16px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">關閉</button>' +
+        '</div>';
+
+      shell.body.querySelector('#cdb-close').onclick = function () { shell.overlay.remove(); };
+      shell.body.querySelector('#cdb-rescan').onclick = runCheck;
+
+      var repBtn = shell.body.querySelector('#cdb-repair');
+      if (repBtn) {
+        repBtn.onclick = async function () {
+          var st = shell.body.querySelector('#cdb-status');
+          try {
+            if (typeof window.__ANKI_CREATE_AUTO_BACKUP__ === 'function') {
+              await window.__ANKI_CREATE_AUTO_BACKUP__('資料庫修復前安全備份');
+            }
+            await db.transaction('rw', [db.decks, db.models, db.notes, db.cards], async function () {
+              if (plan.createDeck) await db.decks.put(plan.createDeck);
+              if (plan.createModel) await db.models.put(plan.createModel);
+              if (plan.updatedNotes.length) await db.notes.bulkPut(plan.updatedNotes);
+              if (plan.updatedCards.length) await db.cards.bulkPut(plan.updatedCards);
+              if (plan.deleteCardIds.length) await db.cards.bulkDelete(plan.deleteCardIds);
+            });
+            st.style.color = '#10b981';
+            st.textContent = '✅ 已完成資料庫修復，正在重新驗證...';
+            setTimeout(runCheck, 300);
+          } catch (err) {
+            st.style.color = '#ef4444';
+            st.textContent = '❌ 修復失敗：' + (err && err.message ? err.message : err);
+          }
+        };
+      }
+    }
+
+    try {
+      await runCheck();
+    } catch (err) {
+      shell.body.innerHTML = '<div style="padding:20px;color:#ef4444;font-size:13px;">資料庫掃描失敗：' + esc(err && err.message ? err.message : err) + '</div>';
+    }
+  }
+
+  window.__ANKI_OPEN_CHECK_DB__ = openCheckDatabaseDialog;
   window.__ANKI_OPEN_CHECK_MEDIA__ = openCheckMediaDialog;
   window.__ANKI_OPEN_ADDONS__ = openAddonsDialog;
   window.__ANKI_OPEN_NOTETYPES__ = openNoteTypesDialog;
@@ -548,6 +855,7 @@
           '<label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:6px 0;cursor:pointer;"><input type="checkbox" id="fd-second" style="accent-color:' + c.accent + ';" /><span>啟用次要篩選器</span></label>' +
           '<label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:6px 0;cursor:pointer;"><input type="checkbox" id="fd-empty" style="accent-color:' + c.accent + ';" /><span>空白時仍建立/更新此牌組</span></label>' +
         '</fieldset>' +
+        '<div id="fd-err" style="display:none;margin-bottom:8px;padding:7px 10px;border-radius:6px;background:rgba(239,68,68,0.14);border:1px solid rgba(239,68,68,0.4);color:#f87171;font-size:12px;"></div>' +
       '</div>' +
       '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;flex-shrink:0;">' +
         '<button type="button" id="fd-build" style="min-width:80px;padding:6px 14px;font-size:13px;border-radius:5px;border:1.5px solid ' + c.accent + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">建立</button>' +
@@ -563,38 +871,37 @@
       var limit = Math.max(1, Number(shell.body.querySelector('#fd-limit').value) || 100);
       var order = shell.body.querySelector('#fd-order').value;
       var allowEmpty = shell.body.querySelector('#fd-empty').checked;
+      var errEl = shell.body.querySelector('#fd-err');
+      if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+
+      if (window.__ANKI_VALIDATE_SEARCH__) {
+        var check = window.__ANKI_VALIDATE_SEARCH__(qStr);
+        if (!check.valid) {
+          if (errEl) {
+            errEl.textContent = '⚠ ' + (check.error || '搜尋語法無效，請檢查括號或運算子。');
+            errEl.style.display = 'block';
+          }
+          return;
+        }
+      }
 
       var allDecks = await db.decks.toArray();
+      var allModels = await db.models.toArray();
       var allNotes = await db.notes.toArray();
       var allCards = await db.cards.toArray();
       var deckMap = new Map(allDecks.map(function (d) { return [d.id, String(d.name || '')]; }));
+      var modelMap = new Map(allModels.map(function (mo) { return [mo.id, mo]; }));
       var noteMap = new Map(allNotes.map(function (n) { return [n.id, n]; }));
 
-      // Parse quoted and space-separated tokens
-      var tokens = (qStr.match(/"[^"]+"|\S+/g) || []).map(function (t) { return t.replace(/^"|"$/g, ''); });
-
-      var matched = window.__ANKI_EVAL_SEARCH__ ? allCards.filter(function (cd) {return window.__ANKI_EVAL_SEARCH__(qStr, { card: cd, note: noteMap.get(cd.nid), deckName: deckMap.get(cd.did) || "" });}) : allCards.filter(function (cd) {
-        var dName = (deckMap.get(cd.did) || '').toLowerCase();
+      var matched = window.__ANKI_EVAL_SEARCH__ ? allCards.filter(function (cd) {
         var nt = noteMap.get(cd.nid);
-        var text = nt ? ((nt.flds || []).join(' ') + ' ' + (nt.tags || []).join(' ')).toLowerCase() : '';
-        var tags = nt && Array.isArray(nt.tags) ? nt.tags.map(function (x) { return x.toLowerCase(); }) : [];
-
-        return tokens.every(function (tok) {
-          var low = tok.toLowerCase();
-          if (low.startsWith('deck:')) {
-            var dv = low.slice(5).trim();
-            return dName.includes(dv);
-          }
-          if (low.startsWith('tag:')) {
-            var tv = low.slice(4).trim();
-            return tags.some(function (t) { return t.includes(tv); });
-          }
-          if (low === 'is:new') return cd.queue === 0;
-          if (low === 'is:learn') return cd.queue === 1 || cd.queue === 3;
-          if (low === 'is:due' || low === 'is:review') return cd.queue === 2 || cd.queue === 1 || cd.queue === 0;
-          return text.includes(low) || dName.includes(low);
+        return window.__ANKI_EVAL_SEARCH__(qStr, {
+          card: cd,
+          note: nt,
+          model: nt ? modelMap.get(nt.mid) : null,
+          deckName: deckMap.get(cd.did) || ''
         });
-      });
+      }) : allCards;
 
       if (matched.length === 0 && !allowEmpty) {
         window.alert('找不到符合搜尋條件「' + qStr + '」的卡片。');
