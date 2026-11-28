@@ -1,4 +1,4 @@
-const CACHE_NAME = 'anki-ipad-v18';
+const CACHE_NAME = 'anki-ipad-v19';
 
 const PRECACHE_ASSETS = [
   './',
@@ -16,6 +16,7 @@ const PRECACHE_ASSETS = [
   './assets/sql-wasm-DfANybxk.wasm',
   './assets/vendor/purify.min.js',
   './assets/vendor/katex/katex.min.js',
+  './assets/vendor/katex/mhchem.min.js',
   './assets/vendor/katex/katex.min.css',
   './assets/vendor/katex/fonts/KaTeX_AMS-Regular.woff2',
   './assets/vendor/katex/fonts/KaTeX_Main-Bold.woff2',
@@ -27,6 +28,7 @@ const PRECACHE_ASSETS = [
   './assets/anki-math-renderer.js',
   './assets/anki-sanitizer.js',
   './assets/anki-profiles.js',
+  './assets/anki-profile-store.js',
   './assets/anki-preferences.js',
   './assets/anki-tools-dialogs.js',
   './assets/anki-power-features.js',

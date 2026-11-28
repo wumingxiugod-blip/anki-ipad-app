@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const katex = require('katex');
+require('katex/dist/contrib/mhchem.js');
 
 function loadBrowserModule(relPath) {
   const code = fs.readFileSync(new URL(relPath, import.meta.url), 'utf8');
@@ -43,6 +44,8 @@ const ioStudio = loadBrowserModule('../assets/anki-io-studio.js');
 const browserMenus = loadBrowserModule('../assets/anki-browser-menus.js');
 const gdriveSync = loadBrowserModule('../assets/anki-gdrive-sync.js');
 const completeSuite = loadBrowserModule('../assets/anki-complete-suite.js');
+const profileStore = loadBrowserModule('../assets/anki-profile-store.js');
+const powerFeatures = loadBrowserModule('../assets/anki-power-features.js');
 const toolsDialogs = loadBrowserModule('../assets/anki-tools-dialogs.js');
 const undoManager = loadBrowserModule('../assets/anki-undo-manager.js');
 const exportTools = loadBrowserModule('../assets/anki-export-tools.js');
@@ -460,3 +463,333 @@ test('Plain-text TSV exporter emits official Anki #headers and RFC-4180 escaped 
   assert.match(result.text, /^#separator:tab\n#html:true\n#notetype column:1\n#deck column:2\n#tags column:5\n/);
   assert.match(result.text, /基本問答\t科學::物理\t<b>Force<\/b>\t"F = m\ta\n""Newton"""\t物理 力學/);
 });
+
+// =========================================================================
+// v19 DESKTOP PARITY SUITES (P0 / P1 / P2)
+// =========================================================================
+
+test('Profile store isolates keys per profile, migrates legacy keys once, and round-trips APKG due & dconf', () => {
+  assert.equal(profileStore.getScopedKey('anki_ipad_fsrs_state_v1', 'default'), 'anki_ipad_fsrs_state_v1__profile_default');
+  assert.equal(profileStore.getScopedKey('anki_ipad_fsrs_state_v1', 'med_user'), 'anki_ipad_fsrs_state_v1__profile_med_user');
+
+  const backing = new Map([['anki_ipad_fsrs_state_v1', '{"1":{"s":5,"d":4}}']]);
+  const storage = {
+    getItem: (k) => (backing.has(k) ? backing.get(k) : null),
+    setItem: (k, v) => backing.set(k, String(v))
+  };
+  const migrated = profileStore.migrateLegacyStorage(storage, 'default');
+  assert.ok(migrated.migrated.length >= 1);
+  assert.equal(backing.get('anki_ipad_fsrs_state_v1__profile_default'), '{"1":{"s":5,"d":4}}');
+  // Second migration is idempotent
+  assert.equal(profileStore.migrateLegacyStorage(storage, 'default').migrated.length, 0);
+
+  // APKG due conversion round-trip (col.crt -> day offset -> Unix seconds)
+  const colCrt = 1700000000;
+  const reviewCard = { id: 10, queue: 2, due: colCrt + 15 * 86400 };
+  const exportedDue = profileStore.computeDueForApkgExport(reviewCard, colCrt);
+  assert.equal(exportedDue, 15);
+  const reimportedDue = profileStore.computeDueFromApkgImport({ queue: 2, due: exportedDue }, colCrt);
+  assert.equal(reimportedDue, colCrt + 15 * 86400);
+
+  // dconf export -> import round-trip
+  const decks = [{ id: 100, name: '生理學' }];
+  const optsMap = {
+    '100': { newPerDay: 35, revPerDay: 250, learningSteps: '2m 15m', relearningSteps: '12m', maxInterval: 1800, leechThreshold: 6, leechAction: 'suspend', buryNewSiblings: true, buryRevSiblings: false }
+  };
+  const built = JSON.parse(JSON.stringify(profileStore.buildDconfFromDeckOptions(decks, optsMap)));
+  const confId = built.deckConfMap['100'];
+  assert.ok(confId > 1);
+  assert.equal(built.dconf[String(confId)].new.perDay, 35);
+  assert.equal(built.dconf[String(confId)].rev.perDay, 250);
+  const rawDecks = { '100': { id: 100, name: '生理學', conf: confId } };
+  const extracted = JSON.parse(JSON.stringify(profileStore.extractDeckOptionsFromDconf(built.dconf, rawDecks)));
+  assert.equal(extracted['100'].newPerDay, 35);
+  assert.equal(extracted['100'].revPerDay, 250);
+  assert.equal(extracted['100'].learningSteps, '2m 15m');
+  assert.equal(extracted['100'].leechAction, 'suspend');
+});
+
+test('Math renderer supports offline mhchem chemistry equations and Cloze-in-Math safely', () => {
+  const chem = mathRenderer.renderMathInHtml('反應式：\\(\\ce{H2O + CO2 -> H2CO3}\\)', katex);
+  assert.match(chem, /katex-html/);
+  assert.doesNotMatch(chem.replace(/<annotation[\s\S]*?<\/annotation>/g, ''), /\\ce\{/);
+
+  const clozeMath = mathRenderer.renderMathInHtml('\\(<span class="cloze-mask">[...]</span> + y^2 = r^2\\)', katex);
+  assert.match(clozeMath, /katex-html/);
+  assert.doesNotMatch(clozeMath, /<span class="cloze-mask">/);
+});
+
+test('FSRS-5 short-term W[17]/W[18], configurable learning steps, interval fuzz, v3 day cutoff, and SM-2 deckOptions', () => {
+  const w = completeSuite.DEFAULT_W;
+  const stAgain = completeSuite.nextShortTermS(2.0, 1, w);
+  const stGood = completeSuite.nextShortTermS(2.0, 3, w);
+  assert.ok(stAgain < 2.0, 'Again rating should decrease short-term stability');
+  assert.ok(stGood > 2.0, 'Good rating should increase short-term stability via W[17]/W[18]');
+
+  assert.deepEqual(JSON.parse(JSON.stringify(completeSuite.parseLearningStepsSec('2m 15m 1h'))), [120, 900, 3600]);
+
+  const cardNew = { id: 901, did: 1, queue: 0, type: 0, ivl: 0, factor: 2500, reps: 0, lapses: 0, left: 0 };
+  const sched = completeSuite.fsrsScheduleCard(cardNew, null, {
+    fsrsEnabled: true,
+    learningSteps: '3m 20m',
+    relearningSteps: '15m',
+    nowMs: 1700000000000,
+    fsrsMap: {},
+    randFn: () => 0.5
+  });
+  assert.equal(sched[1].newDue - 1700000000, 180, 'Again should use configured 3m first step');
+  assert.equal(sched[3].newDue - 1700000000, 1200, 'Good should advance to configured 20m second step');
+  assert.equal(sched[3].newLeft, 1001, 'Remaining steps should decrement to 1 (1001)');
+
+  const fuzzLow = completeSuite.applyIntervalFuzz(30, 36500, () => 0);
+  const fuzzHigh = completeSuite.applyIntervalFuzz(30, 36500, () => 0.999);
+  assert.ok(fuzzLow < 30 && fuzzHigh > 30, 'Fuzz should spread intervals symmetrically');
+
+  // Local timezone v3 day cutoff
+  const cutoff2am = completeSuite.getStudyDayStartSec(new Date(2026, 5, 10, 2, 0, 0).getTime(), 4);
+  const cutoff6am = completeSuite.getStudyDayStartSec(new Date(2026, 5, 10, 6, 0, 0).getTime(), 4);
+  assert.equal(cutoff6am - cutoff2am, 86400);
+
+  // SM-2 deckOptions when FSRS disabled
+  const revCard = { id: 902, did: 1, queue: 2, type: 2, ivl: 10, factor: 2500, reps: 3, lapses: 0, left: 0 };
+  const sm2 = completeSuite.scheduleCardUnified(revCard, null, {
+    fsrsEnabled: false,
+    intervalModifier: 1.5,
+    hardIntervalFactor: 1.2,
+    easyBonus: 1.4,
+    enableFuzz: false,
+    nowMs: 1700000000000
+  });
+  assert.equal(sm2[3].intervalDays, Math.round(10 * 2.5 * 1.5));
+  assert.equal(sm2[2].intervalDays, Math.round(10 * 1.2 * 1.5));
+});
+
+test('v3 buildStudyQueue enforces daily new/review limits, sibling burying, and learnAheadLimit', () => {
+  const nowMs = new Date(2026, 5, 10, 10, 0, 0).getTime();
+  const nowSec = Math.floor(nowMs / 1000);
+  const cards = [
+    { id: 1, nid: 101, did: 1, queue: 1, due: nowSec + 600 }, // learning within 20m learn-ahead
+    { id: 2, nid: 102, did: 1, queue: 2, due: nowSec - 100 }, // review due
+    { id: 3, nid: 102, did: 1, queue: 2, due: nowSec - 50 },  // review sibling of nid 102 -> buried!
+    { id: 4, nid: 103, did: 1, queue: 2, due: nowSec - 20 },  // review due #2
+    { id: 5, nid: 201, did: 1, queue: 0, due: 1 },            // new #1
+    { id: 6, nid: 201, did: 1, queue: 0, due: 2 },            // new sibling of nid 201 -> buried!
+    { id: 7, nid: 202, did: 1, queue: 0, due: 3 },            // new #2
+    { id: 8, nid: 203, did: 1, queue: 0, due: 4 }             // new #3 (over newPerDay=2 limit)
+  ];
+  const queue = completeSuite.buildStudyQueue(
+    cards,
+    [],
+    { newPerDay: 2, revPerDay: 1, buryNewSiblings: true, buryRevSiblings: true, nextDayStartsAt: 4 },
+    { learnAheadLimit: 20, nextDayStartsAt: 4 },
+    nowMs,
+    50
+  );
+  const ids = JSON.parse(JSON.stringify(queue.map((c) => c.id)));
+  assert.deepEqual(ids, [1, 2, 5, 7]);
+});
+
+test('Leech evaluation tags note and suspends card when leechAction is suspend', () => {
+  const orig = { id: 1, nid: 10, lapses: 7, queue: 2 };
+  const updated = { id: 1, nid: 10, lapses: 8, queue: 3 };
+  const note = { id: 10, tags: ['bio'] };
+  const res = completeSuite.evaluateLeech(orig, updated, note, 1, { leechThreshold: 8, leechAction: 'suspend' });
+  assert.equal(res.isLeech, true);
+  assert.equal(res.shouldSuspend, true);
+  assert.ok(res.updatedTags.includes('leech'));
+});
+
+test('True Filtered Decks borrow real card IDs with odid/odue, support 2nd filter, and return cleanly on Empty/Answer', () => {
+  const data = {
+    decks: [{ id: 1, name: '解剖學' }],
+    models: [{ id: 10, name: 'Basic', flds: [{ name: 'Front' }, { name: 'Back' }] }],
+    notes: [
+      { id: 101, mid: 10, flds: ['Q1', 'A1'], tags: ['due'] },
+      { id: 102, mid: 10, flds: ['Q2', 'A2'], tags: ['new'] },
+      { id: 103, mid: 10, flds: ['Q3', 'A3'], tags: ['suspended'] }
+    ],
+    cards: [
+      { id: 1001, nid: 101, did: 1, queue: 2, type: 2, due: 100, ivl: 12, factor: 2500, reps: 4, lapses: 0, left: 0 },
+      { id: 1002, nid: 102, did: 1, queue: 0, type: 0, due: 1, ivl: 0, factor: 2500, reps: 0, lapses: 0, left: 0 },
+      { id: 1003, nid: 103, did: 1, queue: -1, type: 0, due: 2, ivl: 0, factor: 2500, reps: 0, lapses: 0, left: 0 }
+    ]
+  };
+  const plan = toolsDialogs.buildFilteredDeckPlan(
+    data,
+    {
+      deckId: 9999,
+      name: '考前篩選',
+      query1: 'tag:due',
+      limit1: 10,
+      order1: 'due',
+      enableSecond: true,
+      query2: 'tag:new',
+      limit2: 10,
+      order2: 'due',
+      reschedule: false
+    },
+    completeSuite.evalAnkiSearch
+  );
+  // Real card IDs borrowed, suspended card excluded, zero cloned IDs
+  assert.deepEqual(JSON.parse(JSON.stringify(plan.borrowedCards.map((c) => c.id))), [1001, 1002]);
+  assert.equal(plan.borrowedCards[0].odid, 1);
+  assert.equal(plan.borrowedCards[0].oivl, 12);
+  assert.equal(plan.deck.isFiltered, true);
+
+  // Answering when reschedule === false returns original schedule untouched
+  const answered = completeSuite.resolveFilteredCardOnAnswer(plan.borrowedCards[0], plan.borrowedCards[0], plan.deck);
+  assert.equal(answered.did, 1);
+  assert.equal(answered.ivl, 12);
+  assert.equal(answered.odid, undefined);
+
+  // Empty filtered deck restores all borrowed cards
+  const restored = toolsDialogs.emptyFilteredDeckCards(plan.borrowedCards, 9999);
+  assert.equal(restored.length, 2);
+  assert.equal(restored[0].did, 1);
+  assert.equal(restored[0].ivl, 12);
+  assert.equal(restored[1].queue, 0);
+});
+
+test('Custom Study ahead mode respects N-day window and cram/preview_new do not reschedule', () => {
+  const nowMs = 1700000000000;
+  const nowSec = Math.floor(nowMs / 1000);
+  const cards = [
+    { id: 1, nid: 1, did: 1, queue: 2, due: nowSec + 1 * 86400 },
+    { id: 2, nid: 2, did: 1, queue: 2, due: nowSec + 5 * 86400 },
+    { id: 3, nid: 3, did: 1, queue: 0, due: 1 },
+    { id: 4, nid: 4, did: 1, queue: -1, due: nowSec + 1 * 86400 }
+  ];
+  const aheadRes = powerFeatures.selectCustomStudyCards(cards, [], [], 'ahead', { days: 2 }, nowMs);
+  assert.deepEqual(JSON.parse(JSON.stringify(aheadRes.cards.map((c) => c.id))), [1]);
+  assert.equal(aheadRes.reschedule, true);
+
+  const cramRes = powerFeatures.selectCustomStudyCards(cards, [], [], 'cram_all', { limit: 10 }, nowMs);
+  assert.deepEqual(JSON.parse(JSON.stringify(cramRes.cards.map((c) => c.id))), [1, 2, 3]);
+  assert.equal(cramRes.reschedule, false);
+});
+
+test('Empty Cards scanner detects missing cloze ordinals, empty front cards, and orphan cards', () => {
+  const data = {
+    models: [
+      { id: 1, name: 'Basic', type: 0, flds: [{ name: 'Front' }, { name: 'Back' }], tmpls: [{ name: 'Card 1', ord: 0, qfmt: '{{Front}}', afmt: '{{Back}}' }] },
+      { id: 2, name: 'Cloze', type: 1, flds: [{ name: 'Text' }], tmpls: [{ name: 'Cloze', ord: 0, qfmt: '{{cloze:Text}}', afmt: '{{cloze:Text}}' }] }
+    ],
+    notes: [
+      { id: 10, mid: 1, flds: ['Valid Question', 'Ans'] },
+      { id: 11, mid: 1, flds: ['   <br> ', 'Ans'] },
+      { id: 12, mid: 2, flds: ['Only {{c1::one}} cloze'] }
+    ],
+    cards: [
+      { id: 100, nid: 10, ord: 0 },
+      { id: 101, nid: 11, ord: 0 }, // empty front
+      { id: 102, nid: 12, ord: 0 }, // valid c1
+      { id: 103, nid: 12, ord: 1 }, // missing c2 -> empty!
+      { id: 104, nid: 999, ord: 0 } // orphan -> empty!
+    ]
+  };
+  const found = toolsDialogs.findEmptyCards(data);
+  assert.deepEqual(JSON.parse(JSON.stringify(found.map((x) => x.card.id).sort((a, b) => a - b))), [101, 103, 104]);
+});
+
+test('Native IO studio creates 1 single Note with N Cards and renders polygon SVG + labels', () => {
+  const built = ioStudio.buildNativeIoNoteAndCards({
+    nowMs: 1700000000000,
+    imageName: 'heart.png',
+    deckId: 5,
+    header: '心臟構造',
+    extra: '解剖筆記',
+    hideAll: true,
+    boxes: [
+      { shape: 'rect', x: 10, y: 10, w: 20, h: 15, label: '左心室' },
+      { shape: 'polygon', points: [{ x: 40, y: 40 }, { x: 60, y: 40 }, { x: 50, y: 65 }], label: '主動脈' }
+    ]
+  });
+  assert.equal(built.cards.length, 2);
+  assert.equal(built.cards[0].nid, built.note.id);
+  assert.equal(built.cards[1].nid, built.note.id);
+  assert.equal(built.cards[0].ord, 0);
+  assert.equal(built.cards[1].ord, 1);
+
+  const frontHtml = ioStudio.renderNativeIoPayload(built.note.flds[2], 1, false, '心臟構造', '解剖筆記', 'hide_all');
+  assert.match(frontHtml, /<polygon/);
+  assert.match(frontHtml, /主動脈/);
+  assert.match(frontHtml, /左心室/);
+});
+
+test('Card Browser engines handle Set Due Date (!), Forget keepHistory, Change Note Type remap, Reposition, Duplicates, and Regex Find/Replace', () => {
+  const sdKeep = browserMenus.parseSetDueDateInput('3', 20, 1000000);
+  assert.equal(sdKeep.patch.ivl, 20, 'Without ! should preserve existing ivl');
+  assert.equal(sdKeep.patch.due, 1000000 + 3 * 86400);
+
+  const sdForce = browserMenus.parseSetDueDateInput('5!', 20, 1000000);
+  assert.equal(sdForce.patch.ivl, 5, 'With ! should update ivl');
+
+  const fgKeep = browserMenus.buildForgetCardPatch({ reps: 14, lapses: 3 }, true);
+  assert.equal(fgKeep.queue, 0);
+  assert.equal(fgKeep.reps, 14);
+  assert.equal(fgKeep.lapses, 3);
+
+  assert.deepEqual(JSON.parse(JSON.stringify(browserMenus.remapNoteFields(['A', 'B', 'C'], [2, 0, -1]))), ['C', 'A', '']);
+
+  const repos = browserMenus.computeRepositionPlan(
+    [{ id: 1, queue: 0, due: 10 }, { id: 2, queue: 0, due: 20 }],
+    [{ id: 1, queue: 0, due: 10 }, { id: 2, queue: 0, due: 20 }, { id: 3, queue: 0, due: 0 }],
+    { start: 0, step: 2, randomize: false, shift: true }
+  );
+  const byId = Object.fromEntries(repos.map((c) => [c.id, c.due]));
+  assert.equal(byId[1], 0);
+  assert.equal(byId[2], 2);
+  assert.equal(byId[3], 4, 'Existing new card at due=0 should shift by targets*step');
+
+  const dupGroups = browserMenus.findDuplicateNoteGroups([
+    { id: 1, mid: 10, flds: ['Q1', 'SameBack'] },
+    { id: 2, mid: 10, flds: ['Q2', 'SameBack'] },
+    { id: 3, mid: 20, flds: ['Q3', 'SameBack'] }
+  ], 1, true);
+  assert.equal(dupGroups.length, 1);
+  assert.equal(dupGroups[0].notes.length, 2);
+
+  const fr = browserMenus.applyFindReplaceToNotes(
+    [{ id: 1, flds: ['Chapter 12', 'Chapter 99'] }],
+    { find: 'Chapter (\\d+)', replace: 'Ch.$1', fieldIndex: 0, useRegex: true, caseSensitive: true }
+  );
+  assert.equal(fr.updatedNotes.length, 1);
+  assert.equal(fr.updatedNotes[0].flds[0], 'Ch.12');
+  assert.equal(fr.updatedNotes[0].flds[1], 'Chapter 99', 'Field 1 untouched when fieldIndex=0');
+});
+
+test('CSV Cards exporter respects selected cardIds and Advanced Stats computes 30-day forecast, cardTypes, and FSRS distributions', () => {
+  const csv = exportTools.exportCardsToCsv(
+    {
+      decks: [{ id: 1, name: 'DeckA' }],
+      models: [{ id: 10, name: 'Basic', flds: [{ name: 'Front' }, { name: 'Back' }] }],
+      notes: [{ id: 1, mid: 10, flds: ['Hello', 'World'], tags: ['t1'] }],
+      cards: [
+        { id: 101, nid: 1, did: 1, ord: 0, queue: 2, ivl: 14, factor: 2500, reps: 5, lapses: 1, flags: 2 },
+        { id: 102, nid: 1, did: 1, ord: 1, queue: 0, ivl: 0, factor: 2500, reps: 0, lapses: 0, flags: 0 }
+      ]
+    },
+    { cardIds: [101] }
+  );
+  assert.equal(csv.cardCount, 1);
+  assert.match(csv.text, /101,1,DeckA,Basic,1,Hello,World,t1,2,14,5,1,250,2/);
+
+  const nowMs = Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
+  const stats = completeSuite.computeAdvancedStats(
+    [
+      { id: 1, did: 1, queue: 2, ivl: 25, factor: 2500, due: nowSec + 2 * 86400 },
+      { id: 2, did: 1, queue: 2, ivl: 5, factor: 2300, due: nowSec + 2 * 86400 }
+    ],
+    [{ cardId: 1, deckId: 1, rating: 3, lastIvl: 10, newIvl: 25, reviewedAt: nowMs - 1000, timeSpentMs: 4200 }],
+    nowMs
+  );
+  assert.equal(stats.cardTypes.matureCount, 1);
+  assert.equal(stats.cardTypes.youngCount, 1);
+  assert.equal(stats.forecast30.length, 30);
+  assert.equal(stats.forecast30[2].mature, 1);
+  assert.equal(stats.forecast30[2].young, 1);
+  assert.equal(stats.reviews30.length, 30);
+  assert.equal(stats.today.count, 1);
+});
+

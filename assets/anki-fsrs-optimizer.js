@@ -44,9 +44,9 @@
 
   function loadCustomWeights(deckId) {
     try {
-      var raw = localStorage.getItem(WEIGHTS_KEY);
-      if (!raw) return null;
-      var map = JSON.parse(raw);
+      var map = (typeof window !== 'undefined' && window.__ANKI_STORE__)
+        ? window.__ANKI_STORE__.getFsrsWeights()
+        : JSON.parse(localStorage.getItem(WEIGHTS_KEY) || 'null');
       if (!map || typeof map !== 'object') return null;
       var w = map[String(deckId)] || map['default'];
       if (Array.isArray(w) && w.length === 19 && w.every(function (v) { return Number.isFinite(Number(v)); })) {
@@ -58,13 +58,21 @@
 
   function saveCustomWeights(deckId, weights) {
     var map = {};
-    try { map = JSON.parse(localStorage.getItem(WEIGHTS_KEY) || '{}') || {}; } catch (e) { map = {}; }
+    try {
+      map = (typeof window !== 'undefined' && window.__ANKI_STORE__)
+        ? window.__ANKI_STORE__.getFsrsWeights()
+        : (JSON.parse(localStorage.getItem(WEIGHTS_KEY) || '{}') || {});
+    } catch (e) { map = {}; }
     if (!weights) {
       delete map[String(deckId || 'default')];
     } else {
       map[String(deckId || 'default')] = weights;
     }
-    try { localStorage.setItem(WEIGHTS_KEY, JSON.stringify(map)); } catch (e) {}
+    if (typeof window !== 'undefined' && window.__ANKI_STORE__) {
+      window.__ANKI_STORE__.setFsrsWeights(map);
+    } else {
+      try { localStorage.setItem(WEIGHTS_KEY, JSON.stringify(map)); } catch (e) {}
+    }
   }
 
   function getActiveWeights(deckId) {
@@ -465,10 +473,9 @@
         var weightsToUse = parseWeightsString(ta.value);
         var allCards = await db.cards.toArray();
         var scopeCards = deck && deck.id ? allCards.filter(function (x) { return x.did === deck.id; }) : allCards;
-        var optsAll = {};
-        try { optsAll = JSON.parse(localStorage.getItem('anki_ipad_deck_options_v1') || '{}') || {}; } catch (e) {}
+        var optsAll = window.__ANKI_STORE__ ? window.__ANKI_STORE__.getDeckOptionsMap() : {};
         var dOpt = optsAll[String(deckId)] || optsAll['default'] || {};
-        var ret = Math.max(70, Math.min(97, Number(dOpt.fsrsRetention) || 90)) / 100;
+        var ret = Math.max(70, Math.min(97, Number(dOpt.fsrsRetention || (dOpt.desiredRetention ? dOpt.desiredRetention * 100 : 90)) || 90)) / 100;
         var maxIvl = Math.max(1, Number(dOpt.maxInterval) || 36500);
 
         var plan = rescheduleCardsWithFsrs(scopeCards, allLogs, weightsToUse, ret, maxIvl);
@@ -485,10 +492,10 @@
         }
         saveCustomWeights(deckId, weightsToUse);
         await db.cards.bulkPut(plan.updatedCards);
-        var fsrsMap = {};
-        try { fsrsMap = JSON.parse(localStorage.getItem('anki_ipad_fsrs_state_v1') || '{}') || {}; } catch (e) {}
+        var fsrsMap = window.__ANKI_STORE__ ? window.__ANKI_STORE__.getFsrsState() : {};
         Object.assign(fsrsMap, plan.fsrsStateUpdates);
-        try { localStorage.setItem('anki_ipad_fsrs_state_v1', JSON.stringify(fsrsMap)); } catch (e) {}
+        if (window.__ANKI_STORE__) window.__ANKI_STORE__.setFsrsState(fsrsMap);
+        else try { localStorage.setItem('anki_ipad_fsrs_state_v1', JSON.stringify(fsrsMap)); } catch (e) {}
         statusEl.style.color = '#10b981';
         statusEl.textContent = '✅ 已重新排程 ' + plan.rescheduledCount + ' 張卡片並更新 FSRS 穩定度／難度狀態！';
       } catch (err) {

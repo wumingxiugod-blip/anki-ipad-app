@@ -60,6 +60,12 @@
       ? raw.fsrsWeights
       : null;
 
+    var media = Array.isArray(raw.media) ? raw.media : null;
+    var deckOptions = raw.deckOptions && typeof raw.deckOptions === 'object' && !Array.isArray(raw.deckOptions) && !hasDangerousKeys(raw.deckOptions) ? raw.deckOptions : null;
+    var preferences = raw.preferences && typeof raw.preferences === 'object' && !Array.isArray(raw.preferences) && !hasDangerousKeys(raw.preferences) ? raw.preferences : null;
+    var savedSearches = Array.isArray(raw.savedSearches) ? raw.savedSearches : null;
+    var addons = raw.addons && typeof raw.addons === 'object' && !Array.isArray(raw.addons) && !hasDangerousKeys(raw.addons) ? raw.addons : null;
+
     return {
       version: Number(raw.version) || 1,
       profileId: String(raw.profileId || 'default'),
@@ -70,7 +76,12 @@
       cards: raw.cards,
       reviewLogs: reviewLogs,
       fsrsState: fsrsState,
-      fsrsWeights: fsrsWeights
+      fsrsWeights: fsrsWeights,
+      deckOptions: deckOptions,
+      preferences: preferences,
+      savedSearches: savedSearches,
+      addons: addons,
+      media: media
     };
   }
 
@@ -216,34 +227,58 @@
     el._t = setTimeout(function () { el.style.opacity = '0'; }, 2600);
   }
 
-  async function exportFullJsonBackup() {
-    var db = window.__ANKI_DB__;
-    if (!db) throw new Error('資料庫尚未就緒');
-    var prof = window.__ANKI_PROFILE__ || { id: 'default', name: '使用者 1' };
-    var fsrsState = {};
-    var fsrsWeights = null;
-    try { fsrsState = JSON.parse(localStorage.getItem('anki_ipad_fsrs_state_v1') || '{}') || {}; } catch (e) {}
-    try { fsrsWeights = JSON.parse(localStorage.getItem('anki_ipad_fsrs_weights_v1') || 'null'); } catch (e) {}
+  function blobToBase64(blob) {
+    return new Promise(function (resolve, reject) {
+      var fr = new FileReader();
+      fr.onload = function () {
+        var res = String(fr.result || '');
+        var idx = res.indexOf(',');
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      fr.onerror = function () { reject(fr.error); };
+      fr.readAsDataURL(blob);
+    });
+  }
 
-    var snap = {
-      version: 2,
-      app: 'anki-ipad-web-pwa',
-      profileId: prof.id,
-      profileName: prof.name,
-      updatedAt: Date.now(),
-      decks: await db.decks.toArray(),
-      models: await db.models.toArray(),
-      notes: await db.notes.toArray(),
-      cards: await db.cards.toArray(),
-      reviewLogs: await db.reviewLogs.toArray(),
-      fsrsState: fsrsState,
-      fsrsWeights: fsrsWeights
-    };
+  function base64ToBlob(b64, mimeType) {
+    var bin = atob(String(b64 || ''));
+    var len = bin.length;
+    var bytes = new Uint8Array(len);
+    for (var i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type: mimeType || 'application/octet-stream' });
+  }
+
+  async function applyRestoredSettings(snap) {
+    var store = window.__ANKI_STORE__;
+    if (snap.fsrsState) {
+      if (store) store.setFsrsState(snap.fsrsState);
+      else try { localStorage.setItem('anki_ipad_fsrs_state_v1', JSON.stringify(snap.fsrsState)); } catch (e) {}
+    }
+    if (snap.fsrsWeights) {
+      if (store) store.setFsrsWeights(snap.fsrsWeights);
+      else try { localStorage.setItem('anki_ipad_fsrs_weights_v1', JSON.stringify(snap.fsrsWeights)); } catch (e) {}
+    }
+    if (snap.deckOptions && store) store.setDeckOptionsMap(snap.deckOptions);
+    if (Array.isArray(snap.savedSearches) && store) store.setSavedSearches(snap.savedSearches);
+    if (snap.preferences && typeof snap.preferences === 'object') {
+      try {
+        localStorage.setItem('anki_ipad_prefs_v1', JSON.stringify(snap.preferences));
+        window.__ANKI_PREFS__ = Object.assign({}, window.__ANKI_PREFS__ || {}, snap.preferences);
+      } catch (e) {}
+    }
+    if (snap.addons && typeof snap.addons === 'object') {
+      try { localStorage.setItem('anki_ipad_addons_v1', JSON.stringify(snap.addons)); } catch (e) {}
+    }
+  }
+
+  async function exportFullJsonBackup(options) {
+    var includeMedia = !options || options.includeMedia !== false;
+    var snap = await buildCurrentSnapshotObject(includeMedia);
 
     var blob = new Blob([JSON.stringify(snap)], { type: 'application/json' });
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = 'anki_ipad_backup_' + prof.id + '_' + new Date().toISOString().slice(0, 10) + '.json';
+    a.download = 'anki_ipad_backup_' + snap.profileId + '_' + new Date().toISOString().slice(0, 10) + '.json';
     a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
 
@@ -264,23 +299,42 @@
     var parsed = JSON.parse(text);
     var snap = validateBackupSnapshot(parsed);
 
-    await db.transaction('rw', [db.decks, db.models, db.notes, db.cards, db.reviewLogs], async function () {
-      await db.decks.clear();
-      await db.models.clear();
-      await db.notes.clear();
-      await db.cards.clear();
-      await db.reviewLogs.clear();
-      if (snap.decks.length) await db.decks.bulkPut(snap.decks);
-      if (snap.models.length) await db.models.bulkPut(snap.models);
-      if (snap.notes.length) await db.notes.bulkPut(snap.notes);
-      if (snap.cards.length) await db.cards.bulkPut(snap.cards);
-      if (snap.reviewLogs.length) await db.reviewLogs.bulkPut(snap.reviewLogs);
-    });
-    if (snap.fsrsState) {
-      try { localStorage.setItem('anki_ipad_fsrs_state_v1', JSON.stringify(snap.fsrsState)); } catch (e) {}
-    }
-    if (snap.fsrsWeights) {
-      try { localStorage.setItem('anki_ipad_fsrs_weights_v1', JSON.stringify(snap.fsrsWeights)); } catch (e) {}
+    window.__ANKI_UNDO_SUSPENDED__ = true;
+    try {
+      var tables = [db.decks, db.models, db.notes, db.cards, db.reviewLogs];
+      var hasMediaPayload = Array.isArray(snap.media);
+      if (hasMediaPayload && db.media) tables.push(db.media);
+
+      await db.transaction('rw', tables, async function () {
+        await db.decks.clear();
+        await db.models.clear();
+        await db.notes.clear();
+        await db.cards.clear();
+        await db.reviewLogs.clear();
+        if (snap.decks.length) await db.decks.bulkPut(snap.decks);
+        if (snap.models.length) await db.models.bulkPut(snap.models);
+        if (snap.notes.length) await db.notes.bulkPut(snap.notes);
+        if (snap.cards.length) await db.cards.bulkPut(snap.cards);
+        if (snap.reviewLogs.length) await db.reviewLogs.bulkPut(snap.reviewLogs);
+        if (hasMediaPayload && db.media) {
+          await db.media.clear();
+          var mediaItems = [];
+          for (var i = 0; i < snap.media.length; i++) {
+            var mi = snap.media[i];
+            if (!mi || !mi.name || !mi.base64) continue;
+            mediaItems.push({
+              name: mi.name,
+              mimeType: mi.mimeType || 'application/octet-stream',
+              blob: base64ToBlob(mi.base64, mi.mimeType),
+              updatedAt: Number(mi.updatedAt || Date.now())
+            });
+          }
+          if (mediaItems.length) await db.media.bulkPut(mediaItems);
+        }
+      });
+      await applyRestoredSettings(snap);
+    } finally {
+      window.__ANKI_UNDO_SUSPENDED__ = false;
     }
 
     var m = loadMeta();
@@ -314,16 +368,40 @@
     });
   }
 
-  async function buildCurrentSnapshotObject() {
+  async function buildCurrentSnapshotObject(includeMedia) {
     var db = window.__ANKI_DB__;
     if (!db) throw new Error('資料庫尚未就緒');
     var prof = window.__ANKI_PROFILE__ || { id: 'default', name: '使用者 1' };
-    var fsrsState = {};
-    var fsrsWeights = null;
-    try { fsrsState = JSON.parse(localStorage.getItem('anki_ipad_fsrs_state_v1') || '{}') || {}; } catch (e) {}
-    try { fsrsWeights = JSON.parse(localStorage.getItem('anki_ipad_fsrs_weights_v1') || 'null'); } catch (e) {}
-    return {
-      version: 2,
+    var store = window.__ANKI_STORE__;
+    var fsrsState = store ? store.getFsrsState() : {};
+    var fsrsWeights = store ? store.getFsrsWeights() : null;
+    var deckOptions = store ? store.getDeckOptionsMap() : {};
+    var savedSearches = store ? store.getSavedSearches() : [];
+    var preferences = window.__ANKI_PREFS__ || {};
+    var addons = {};
+    try { addons = JSON.parse(localStorage.getItem('anki_ipad_addons_v1') || '{}') || {}; } catch (e) {}
+
+    var mediaArr = undefined;
+    if (includeMedia && db.media) {
+      var rawMedia = await db.media.toArray();
+      mediaArr = [];
+      for (var i = 0; i < rawMedia.length; i++) {
+        var rm = rawMedia[i];
+        if (!rm || !rm.name || !rm.blob) continue;
+        try {
+          mediaArr.push({
+            name: rm.name,
+            mimeType: rm.mimeType || rm.blob.type || 'application/octet-stream',
+            size: rm.blob.size,
+            updatedAt: rm.updatedAt || Date.now(),
+            base64: await blobToBase64(rm.blob)
+          });
+        } catch (e) {}
+      }
+    }
+
+    var out = {
+      version: 3,
       app: 'anki-ipad-web-pwa',
       profileId: prof.id,
       profileName: prof.name,
@@ -334,8 +412,14 @@
       cards: await db.cards.toArray(),
       reviewLogs: await db.reviewLogs.toArray(),
       fsrsState: fsrsState,
-      fsrsWeights: fsrsWeights
+      fsrsWeights: fsrsWeights,
+      deckOptions: deckOptions,
+      preferences: preferences,
+      savedSearches: savedSearches,
+      addons: addons
     };
+    if (mediaArr !== undefined) out.media = mediaArr;
+    return out;
   }
 
   async function listAutoBackups() {
@@ -433,12 +517,7 @@
         if (snap.cards.length) await db.cards.bulkPut(snap.cards);
         if (snap.reviewLogs.length) await db.reviewLogs.bulkPut(snap.reviewLogs);
       });
-      if (snap.fsrsState) {
-        try { localStorage.setItem('anki_ipad_fsrs_state_v1', JSON.stringify(snap.fsrsState)); } catch (e) {}
-      }
-      if (snap.fsrsWeights) {
-        try { localStorage.setItem('anki_ipad_fsrs_weights_v1', JSON.stringify(snap.fsrsWeights)); } catch (e) {}
-      }
+      await applyRestoredSettings(snap);
     } finally {
       window.__ANKI_UNDO_SUSPENDED__ = false;
     }
@@ -674,7 +753,7 @@
 
     win.innerHTML =
       '<div style="padding:10px 14px;background:' + c.bgTitle + ';border-bottom:1px solid ' + c.border + ';display:flex;align-items:center;justify-content:space-between;">' +
-        '<span style="font-size:13px;font-weight:600;">🛡️ 資料持久化與備份防護 (v18)</span>' +
+        '<span style="font-size:13px;font-weight:600;">🛡️ 資料持久化與備份防護 (v19)</span>' +
         '<button type="button" id="pg-x" style="border:none;background:transparent;color:' + c.muted + ';font-size:15px;cursor:pointer;padding:2px 6px;">✕</button>' +
       '</div>' +
       '<div style="padding:14px 16px;overflow-y:auto;flex:1;min-height:0;font-size:13px;display:flex;flex-direction:column;gap:12px;">' +
@@ -686,17 +765,18 @@
             '<span style="color:' + c.muted + ';">目前資料量</span><span>' + deckCount + ' 個牌組 · ' + cardCount + ' 張卡片 · ' + mediaCount + ' 個媒體檔</span>' +
             '<span style="color:' + c.muted + ';">空間用量 / 配額</span><span>' + esc(usageMb) + ' MB / ' + esc(quotaMb) + ' MB</span>' +
             '<span style="color:' + c.muted + ';">上次完整備份</span><span>' + esc(lastBackupText) + '</span>' +
-            '<span style="color:' + c.muted + ';">離線快取版本</span><span>Service Worker <code>anki-ipad-v18</code>（完整預快取）</span>' +
+            '<span style="color:' + c.muted + ';">離線快取版本</span><span>Service Worker <code>anki-ipad-v19</code>（完整預快取 + IDB 雙層保護）</span>' +
           '</div>' +
         '</div>' +
         '<div style="background:' + c.bgPanel + ';border:1px solid ' + c.border + ';border-radius:6px;padding:12px 14px;">' +
           '<div style="font-weight:600;margin-bottom:8px;">一鍵備份、匯出與還原</div>' +
-          '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">' +
+          '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;">' +
             '<button type="button" id="pg-backup-now" style="padding:7px 14px;font-size:12px;font-weight:600;border-radius:5px;border:none;background:' + c.accent + ';color:#fff;cursor:pointer;">⬇️ 下載完整備份 (.json)</button>' +
-            '<button type="button" id="pg-export-multi" style="padding:7px 12px;font-size:12px;border-radius:5px;border:1px solid ' + c.accent + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">📤 匯出 .colpkg / .apkg / .txt</button>' +
+            '<button type="button" id="pg-export-multi" style="padding:7px 12px;font-size:12px;border-radius:5px;border:1px solid ' + c.accent + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">📤 匯出 / 桌面無損交換</button>' +
             '<label style="padding:7px 14px;font-size:12px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;display:inline-flex;align-items:center;">⬆️ 從 JSON 還原<input type="file" id="pg-restore-file" accept=".json,application/json" style="display:none;" /></label>' +
             '<button type="button" id="pg-gdrive" style="padding:7px 12px;font-size:12px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">☁️ Google Drive 同步</button>' +
           '</div>' +
+          '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;margin-bottom:8px;cursor:pointer;"><input type="checkbox" id="pg-include-media" checked style="accent-color:' + c.accent + ';" /><span>JSON 備份內嵌圖片與音訊媒體檔（含 FSRS 狀態、牌組選項與偏好設定）</span></label>' +
           '<div style="display:flex;align-items:center;gap:8px;font-size:12px;color:' + c.muted + ';">' +
             '<span>定期備份提醒週期：</span>' +
             '<select id="pg-interval" style="padding:4px 8px;border-radius:4px;border:1px solid ' + c.border + ';background:' + c.bgInput + ';color:' + c.text + ';font-size:12px;">' +
@@ -706,7 +786,7 @@
               '<option value="30" ' + ((m.reminderDays || 7) === 30 ? 'selected' : '') + '>每 30 天</option>' +
             '</select>' +
           '</div>' +
-          '<div id="pg-status" style="margin-top:8px;font-size:12px;color:' + c.muted + ';">提醒：瀏覽器 IndexedDB 與 localStorage 非永久保證，定期下載備份或開啟 Google Drive 同步是資料安全的最後防線。</div>' +
+          '<div id="pg-status" style="margin-top:8px;font-size:12px;color:' + c.muted + ';">提醒：FSRS 狀態與牌組選項已依設定檔隔離並同步鏡像至 IndexedDB；定期下載含媒體備份或 Google Drive 同步可確保萬無一失。</div>' +
         '</div>' +
         '<div style="background:' + c.bgPanel + ';border:1px solid ' + c.border + ';border-radius:6px;padding:12px 14px;">' +
           '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">' +
@@ -716,12 +796,12 @@
           '<div style="max-height:150px;overflow-y:auto;">' + autoBackupRowsHtml + '</div>' +
         '</div>' +
         '<div style="background:' + c.bgPanel + ';border:1px solid ' + c.border + ';border-radius:6px;padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">' +
-          '<div style="font-size:12px;"><strong>初次使用？</strong> 一鍵匯入含 LaTeX 數學公式、英文單字與克漏字的體驗牌組。</div>' +
+          '<div style="font-size:12px;"><strong>初次使用？</strong> 一鍵匯入含 LaTeX 數學公式、化學式、英文單字與克漏字的體驗牌組。</div>' +
           '<button type="button" id="pg-sample" style="padding:6px 12px;font-size:12px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">✨ 載入示範牌組</button>' +
         '</div>' +
       '</div>' +
       '<div style="padding:10px 16px;background:' + c.bgTitle + ';border-top:1px solid ' + c.border + ';display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
-        '<span style="font-size:11px;color:' + c.muted + ';">非官方 Anki 相容 PWA (v18.0) · 與 AnkiWeb 無隸屬關係</span>' +
+        '<span style="font-size:11px;color:' + c.muted + ';">非官方 Anki 相容 PWA (v19.0) · 與 AnkiWeb 無隸屬關係</span>' +
         '<button type="button" id="pg-close" style="padding:6px 16px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">關閉</button>' +
       '</div>';
 
@@ -745,9 +825,11 @@
     };
     win.querySelector('#pg-backup-now').onclick = async function () {
       try {
-        var snap = await exportFullJsonBackup();
+        var incMedia = !!(win.querySelector('#pg-include-media') && win.querySelector('#pg-include-media').checked);
+        var snap = await exportFullJsonBackup({ includeMedia: incMedia });
         statusEl.style.color = '#10b981';
-        statusEl.textContent = '✅ 備份成功！已下載 ' + snap.decks.length + ' 個牌組、' + snap.cards.length + ' 張卡片與 FSRS 狀態。';
+        var mCount = Array.isArray(snap.media) ? snap.media.length : 0;
+        statusEl.textContent = '✅ 備份成功！已下載 ' + snap.decks.length + ' 牌組、' + snap.cards.length + ' 卡片、' + mCount + ' 媒體檔、FSRS 狀態與牌組選項。';
       } catch (err) {
         statusEl.style.color = '#ef4444';
         statusEl.textContent = '❌ 備份失敗：' + (err.message || err);

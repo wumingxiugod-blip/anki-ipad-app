@@ -3,6 +3,7 @@
 
   // =========================================================================
   // PURE REVERSIBLE UNDO / REDO TRANSACTION STACK (Testable in Node.js)
+  // Covers Dexie tables (decks, models, notes, cards, reviewLogs) + FSRS state
   // =========================================================================
   function cloneRecord(rec) {
     if (rec == null) return null;
@@ -24,6 +25,8 @@
         undoList.push({
           label: String(entry.label || '資料庫變更'),
           timestamp: Number(entry.timestamp || Date.now()),
+          fsrsBefore: entry.fsrsBefore !== undefined ? cloneRecord(entry.fsrsBefore) : undefined,
+          fsrsAfter: entry.fsrsAfter !== undefined ? cloneRecord(entry.fsrsAfter) : undefined,
           ops: entry.ops.map(function (op) {
             return {
               table: op.table,
@@ -66,11 +69,33 @@
 
   // =========================================================================
   // BROWSER DEXIE HOOK RECORDER & REAL UNDO / REDO EXECUTOR
+  // Captures decks, models, notes, cards, reviewLogs + FSRS S/D state
   // =========================================================================
   var stack = createUndoStack(50);
   var isReplaying = false;
   var pendingOps = [];
+  var pendingFsrsBefore = undefined;
   var flushTimer = null;
+
+  function readFsrsSnapshot() {
+    if (window.__ANKI_STORE__ && window.__ANKI_STORE__.getFsrsState) {
+      return cloneRecord(window.__ANKI_STORE__.getFsrsState());
+    }
+    try {
+      return JSON.parse(localStorage.getItem('anki_ipad_fsrs_state_v1') || '{}');
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function writeFsrsSnapshot(snap) {
+    if (!snap || typeof snap !== 'object') return;
+    if (window.__ANKI_STORE__ && window.__ANKI_STORE__.setFsrsState) {
+      window.__ANKI_STORE__.setFsrsState(snap);
+    } else {
+      try { localStorage.setItem('anki_ipad_fsrs_state_v1', JSON.stringify(snap)); } catch (e) {}
+    }
+  }
 
   function toast(msg) {
     var el = document.getElementById('anki-pf-toast');
@@ -83,13 +108,15 @@
     el.textContent = msg;
     el.style.opacity = '1';
     clearTimeout(el._t);
-    el._t = setTimeout(function () { el.style.opacity = '0'; }, 2400);
+    el._t = setTimeout(function () { el.style.opacity = '0'; }, 2600);
   }
 
   function inferLabel(ops) {
     var tables = new Set(ops.map(function (o) { return o.table; }));
     var hasDel = ops.some(function (o) { return o.before && !o.after; });
     var hasCreate = ops.some(function (o) { return !o.before && o.after; });
+    if (tables.has('reviewLogs') && hasCreate) return '複習評分';
+    if (tables.has('models')) return '修改筆記類型';
     if (tables.has('notes') && hasDel) return '刪除筆記';
     if (tables.has('notes') && hasCreate) return '新增筆記';
     if (tables.has('notes')) return '編輯筆記';
@@ -105,15 +132,27 @@
     if (pendingOps.length === 0) return;
     var ops = pendingOps.slice();
     pendingOps = [];
+    var involvesReview = ops.some(function (o) { return o.table === 'cards' || o.table === 'reviewLogs'; });
+    var fsrsBefore = involvesReview ? pendingFsrsBefore : undefined;
+    var fsrsAfter = involvesReview ? readFsrsSnapshot() : undefined;
+    pendingFsrsBefore = undefined;
     stack.push({
       label: inferLabel(ops),
       timestamp: Date.now(),
+      fsrsBefore: fsrsBefore,
+      fsrsAfter: fsrsAfter,
       ops: ops
     });
   }
 
   function queueOp(op) {
     if (isReplaying || window.__ANKI_GDRIVE_APPLYING__ || window.__ANKI_UNDO_SUSPENDED__) return;
+    if (pendingOps.length === 0 && (op.table === 'cards' || op.table === 'reviewLogs')) {
+      pendingFsrsBefore = window.__ANKI_LAST_FSRS_BEFORE__ !== undefined
+        ? cloneRecord(window.__ANKI_LAST_FSRS_BEFORE__)
+        : readFsrsSnapshot();
+      window.__ANKI_LAST_FSRS_BEFORE__ = undefined;
+    }
     pendingOps.push(op);
     if (flushTimer) clearTimeout(flushTimer);
     flushTimer = setTimeout(flushPendingOps, 220);
@@ -124,7 +163,7 @@
     if (!db || db._ankiUndoHooksAttached) return;
     db._ankiUndoHooksAttached = true;
 
-    ['decks', 'notes', 'cards'].forEach(function (tbl) {
+    ['decks', 'models', 'notes', 'cards', 'reviewLogs'].forEach(function (tbl) {
       if (!db[tbl] || typeof db[tbl].hook !== 'function') return;
       try {
         db[tbl].hook('creating', function (primKey, obj) {
@@ -157,7 +196,8 @@
     isReplaying = true;
     try {
       var ops = direction === 'undo' ? entry.ops.slice().reverse() : entry.ops.slice();
-      await db.transaction('rw', [db.decks, db.notes, db.cards], async function () {
+      var tables = [db.decks, db.models, db.notes, db.cards, db.reviewLogs].filter(Boolean);
+      await db.transaction('rw', tables, async function () {
         for (var i = 0; i < ops.length; i++) {
           var op = ops[i];
           var targetState = direction === 'undo' ? op.before : op.after;
@@ -169,6 +209,11 @@
           }
         }
       });
+      if (direction === 'undo' && entry.fsrsBefore !== undefined) {
+        writeFsrsSnapshot(entry.fsrsBefore);
+      } else if (direction === 'redo' && entry.fsrsAfter !== undefined) {
+        writeFsrsSnapshot(entry.fsrsAfter);
+      }
       return true;
     } finally {
       isReplaying = false;
@@ -187,7 +232,7 @@
     }
     try {
       await applyEntry(entry, 'undo');
-      toast('↩ 已復原：' + entry.label + '（共 ' + entry.ops.length + ' 筆變更）');
+      toast('↩ 已復原：' + entry.label + '（含排程／複習紀錄，共 ' + entry.ops.length + ' 筆）');
       if (typeof refreshCb === 'function') {
         refreshCb();
       } else {
@@ -208,7 +253,7 @@
     }
     try {
       await applyEntry(entry, 'redo');
-      toast('↪ 已重做：' + entry.label + '（共 ' + entry.ops.length + ' 筆變更）');
+      toast('↪ 已重做：' + entry.label + '（共 ' + entry.ops.length + ' 筆）');
       if (typeof refreshCb === 'function') {
         refreshCb();
       } else {
@@ -250,6 +295,9 @@
 
   window.__ANKI_UNDO__ = performUndo;
   window.__ANKI_REDO__ = performRedo;
+  window.__ANKI_CAPTURE_FSRS_BEFORE__ = function () {
+    window.__ANKI_LAST_FSRS_BEFORE__ = readFsrsSnapshot();
+  };
   window.__ANKI_UNDO_MANAGER__ = {
     stack: stack,
     undo: performUndo,

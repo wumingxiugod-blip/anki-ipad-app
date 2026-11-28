@@ -2,26 +2,35 @@
   'use strict';
 
   var DECK_OPTS_KEY = 'anki_ipad_deck_options_v1';
+  var DECK_PRESETS_KEY = 'anki_ipad_deck_presets_v1';
 
   var DEFAULT_DECK_OPTS = {
     newPerDay: 20,
+    revPerDay: 200,
     reviewsPerDay: 200,
     newIgnoreReviewLimit: false,
     learningSteps: '1m 10m',
     graduatingInterval: 1,
     easyInterval: 4,
-    insertionOrder: 'sequential', // sequential | random
+    insertionOrder: 'sequential',
     relearningSteps: '10m',
     minInterval: 1,
     leechThreshold: 8,
-    leechAction: 'tag', // tag | suspend
+    leechAction: 'tag',
     newGatherOrder: 'deck',
-    newReviewOrder: 'mix', // mix | new_first | review_first
+    newReviewOrder: 'mix',
     reviewSortOrder: 'due',
     fsrsEnabled: true,
     fsrsRetention: 90,
     maxInterval: 36500,
+    enableFuzz: true,
+    startingEase: 2.5,
+    intervalModifier: 1.0,
+    hardIntervalFactor: 1.2,
+    easyBonus: 1.3,
+    newIntervalAfterLapse: 0.0,
     buryNewSiblings: true,
+    buryRevSiblings: true,
     buryReviewSiblings: true,
     buryInterdaySiblings: false,
     maxAnswerSeconds: 60,
@@ -29,6 +38,12 @@
     stopTimerOnAnswer: true,
     dontPlayAudioAuto: false,
     skipQuestionReplay: false
+  };
+
+  var DEFAULT_PRESETS = {
+    '預設 (FSRS 90%)': Object.assign({}, DEFAULT_DECK_OPTS, { fsrsEnabled: true, fsrsRetention: 90 }),
+    '考前衝刺 (FSRS 94%)': Object.assign({}, DEFAULT_DECK_OPTS, { fsrsEnabled: true, fsrsRetention: 94, newPerDay: 40, revPerDay: 400, reviewsPerDay: 400 }),
+    '傳統 SM-2 預設': Object.assign({}, DEFAULT_DECK_OPTS, { fsrsEnabled: false, startingEase: 2.5, intervalModifier: 1.0, hardIntervalFactor: 1.2, easyBonus: 1.3 })
   };
 
   var FLAGS = [
@@ -42,7 +57,83 @@
     { id: 7, name: '紫色旗標', color: '#a855f7' }
   ];
 
+  // Pure helper for Custom Study selection (testable in Node.js)
+  function selectCustomStudyCards(cards, notes, reviewLogs, mode, params, nowMs) {
+    var now = Number(nowMs) || Date.now();
+    var nowSec = Math.floor(now / 1000);
+    var noteMap = new Map((notes || []).map(function (n) { return [n.id, n]; }));
+    // Exclude suspended (-1), buried (-2), or already borrowed (odid != null) cards
+    var pool = (cards || []).filter(function (cd) { return cd.queue >= 0 && cd.odid == null; });
+    var p = params || {};
+
+    if (mode === 'forgotten') {
+      var days = Math.max(1, Number(p.days) || 1);
+      var since = now - days * 86400 * 1000;
+      var lapsedIds = new Set((reviewLogs || []).filter(function (l) { return l.rating === 1 && l.reviewedAt >= since; }).map(function (l) { return l.cardId; }));
+      return {
+        cards: pool.filter(function (cd) { return lapsedIds.has(cd.id); }),
+        reschedule: false
+      };
+    }
+    if (mode === 'ahead') {
+      var aheadDays = Math.max(1, Number(p.days) || 2);
+      var cutoffSec = nowSec + aheadDays * 86400;
+      return {
+        cards: pool.filter(function (cd) {
+          return cd.queue === 2 && Number(cd.due || 0) > nowSec && Number(cd.due || 0) <= cutoffSec;
+        }).sort(function (a, b) { return (a.due || 0) - (b.due || 0); }),
+        reschedule: true
+      };
+    }
+    if (mode === 'preview_new') {
+      var limN = Math.max(1, Number(p.limit) || 20);
+      return {
+        cards: pool.filter(function (cd) { return cd.queue === 0; }).slice(0, limN),
+        reschedule: false
+      };
+    }
+    if (mode === 'cram_all') {
+      var limC = Math.max(1, Number(p.limit) || 100);
+      return {
+        cards: pool.slice(0, limC),
+        reschedule: false
+      };
+    }
+    if (mode === 'by_tag') {
+      var tv = String(p.tag || '').trim().toLowerCase();
+      return {
+        cards: pool.filter(function (cd) {
+          var nt = noteMap.get(cd.nid);
+          return nt && Array.isArray(nt.tags) && nt.tags.some(function (t) { return String(t).toLowerCase().includes(tv); });
+        }),
+        reschedule: Boolean(p.reschedule)
+      };
+    }
+    if (mode === 'flagged') {
+      return {
+        cards: pool.filter(function (cd) {
+          var nt = noteMap.get(cd.nid);
+          var hasMark = nt && Array.isArray(nt.tags) && nt.tags.includes('marked');
+          return (cd.flags && cd.flags > 0) || hasMark;
+        }),
+        reschedule: Boolean(p.reschedule)
+      };
+    }
+    return { cards: [], reschedule: false };
+  }
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+      DEFAULT_DECK_OPTS: DEFAULT_DECK_OPTS,
+      selectCustomStudyCards: selectCustomStudyCards
+    };
+    return;
+  }
+
   function loadAllDeckOpts() {
+    if (window.__ANKI_STORE__ && window.__ANKI_STORE__.getDeckOptionsMap) {
+      return window.__ANKI_STORE__.getDeckOptionsMap() || {};
+    }
     try {
       var raw = localStorage.getItem(DECK_OPTS_KEY);
       if (raw) return JSON.parse(raw) || {};
@@ -50,15 +141,47 @@
     return {};
   }
 
+  function normalizeDeckOpts(raw) {
+    var merged = Object.assign({}, DEFAULT_DECK_OPTS, raw || {});
+    if (raw && raw.reviewsPerDay != null && raw.revPerDay == null) merged.revPerDay = Number(raw.reviewsPerDay);
+    if (raw && raw.revPerDay != null && raw.reviewsPerDay == null) merged.reviewsPerDay = Number(raw.revPerDay);
+    if (raw && raw.buryReviewSiblings != null && raw.buryRevSiblings == null) merged.buryRevSiblings = Boolean(raw.buryReviewSiblings);
+    if (raw && raw.buryRevSiblings != null && raw.buryReviewSiblings == null) merged.buryReviewSiblings = Boolean(raw.buryRevSiblings);
+    return merged;
+  }
+
   function getDeckOpts(deckId) {
     var all = loadAllDeckOpts();
-    return Object.assign({}, DEFAULT_DECK_OPTS, all[String(deckId)] || all['default'] || {});
+    return normalizeDeckOpts(all[String(deckId)] || all['default'] || {});
   }
 
   function saveDeckOpts(deckId, opts) {
     var all = loadAllDeckOpts();
-    all[String(deckId || 'default')] = opts;
+    var norm = normalizeDeckOpts(opts);
+    norm.revPerDay = norm.reviewsPerDay;
+    norm.buryRevSiblings = norm.buryReviewSiblings;
+    all[String(deckId || 'default')] = norm;
+    if (window.__ANKI_STORE__ && window.__ANKI_STORE__.setDeckOptionsMap) {
+      window.__ANKI_STORE__.setDeckOptionsMap(all);
+      return;
+    }
     try { localStorage.setItem(DECK_OPTS_KEY, JSON.stringify(all)); } catch (e) {}
+  }
+
+  function loadPresets() {
+    var stored = {};
+    try {
+      var raw = window.__ANKI_STORE__ ? window.__ANKI_STORE__.getItem(DECK_PRESETS_KEY) : localStorage.getItem(DECK_PRESETS_KEY);
+      if (raw) stored = JSON.parse(raw) || {};
+    } catch (e) {}
+    return Object.assign({}, DEFAULT_PRESETS, stored);
+  }
+
+  function savePresets(map) {
+    try {
+      if (window.__ANKI_STORE__) window.__ANKI_STORE__.setItem(DECK_PRESETS_KEY, JSON.stringify(map || {}));
+      else localStorage.setItem(DECK_PRESETS_KEY, JSON.stringify(map || {}));
+    } catch (e) {}
   }
 
   function esc(s) {
@@ -121,15 +244,16 @@
   }
 
   // =========================================================================
-  // 1. 牌組選項 (Official Deck Options: Daily Limits, New, Lapses, FSRS, Burying, Timers, Audio)
+  // 1. 牌組選項 (Deck Options + Option Group Presets + FSRS + SM-2 Fine-Tuning)
   // =========================================================================
   function openDeckOptionsDialog(deck) {
     var deckId = deck && deck.id ? deck.id : 'default';
     var deckName = deck && deck.name ? deck.name : '預設牌組';
     var opts = getDeckOpts(deckId);
-    var m = makeModal('anki-deck-opts-dlg', '牌組選項 — ' + deckName, 680);
+    var m = makeModal('anki-deck-opts-dlg', '牌組選項 — ' + deckName, 700);
     var c = m.c;
     var inp = 'width:100%;padding:5px 9px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgInput + ';color:' + c.text + ';outline:none;';
+    var smallBtn = 'padding:5px 10px;font-size:12px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;';
 
     function sec(title, inner) {
       return '<fieldset style="border:1px solid ' + c.border + ';border-radius:6px;padding:10px 14px 12px;margin:0 0 12px;background:' + c.bgPanel + ';"><legend style="font-size:12px;font-weight:600;padding:0 6px;">' + title + '</legend>' + inner + '</fieldset>';
@@ -141,61 +265,163 @@
       return '<label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:6px 0;cursor:pointer;"><input type="checkbox" data-do-chk="' + id + '" ' + (val ? 'checked' : '') + ' style="accent-color:' + c.accent + ';" /><span>' + lbl + '</span></label>';
     }
 
-    m.body.innerHTML =
-      sec('每日上限 (Daily Limits)',
-        row('每日新卡片上限', '<input type="number" min="0" max="9999" data-do-num="newPerDay" value="' + opts.newPerDay + '" style="' + inp + '" />') +
-        row('每日複習上限', '<input type="number" min="0" max="9999" data-do-num="reviewsPerDay" value="' + opts.reviewsPerDay + '" style="' + inp + '" />') +
-        chk('newIgnoreReviewLimit', '新卡片忽略每日複習上限', opts.newIgnoreReviewLimit)
-      ) +
-      sec('新卡片與遺忘 (New Cards & Lapses)',
-        row('學習步驟 (Learning Steps)', '<input type="text" data-do-txt="learningSteps" value="' + esc(opts.learningSteps) + '" style="' + inp + '" />') +
-        row('畢業間隔（天）', '<input type="number" min="1" data-do-num="graduatingInterval" value="' + opts.graduatingInterval + '" style="' + inp + '" />') +
-        row('簡單間隔（天）', '<input type="number" min="1" data-do-num="easyInterval" value="' + opts.easyInterval + '" style="' + inp + '" />') +
-        row('重新學習步驟 (Relearning)', '<input type="text" data-do-txt="relearningSteps" value="' + esc(opts.relearningSteps) + '" style="' + inp + '" />') +
-        row('難卡門檻 (Leech 失誤次數)', '<input type="number" min="1" data-do-num="leechThreshold" value="' + opts.leechThreshold + '" style="' + inp + '" />') +
-        row('難卡處理動作', '<select data-do-sel="leechAction" style="' + inp + '"><option value="tag" ' + (opts.leechAction === 'tag' ? 'selected' : '') + '>僅加上 leech 標籤</option><option value="suspend" ' + (opts.leechAction === 'suspend' ? 'selected' : '') + '>暫停卡片並標記</option></select>')
-      ) +
-      sec('FSRS 記憶演算法 (Free Spaced Repetition Scheduler)',
-        chk('fsrsEnabled', '啟用 FSRS 演算法（建議搭配 <1d 學習步驟）', opts.fsrsEnabled) +
-        row('目標記憶保留率 (Desired Retention %)', '<input type="number" min="70" max="97" data-do-num="fsrsRetention" value="' + opts.fsrsRetention + '" style="' + inp + '" />') +
-        row('最大間隔（天）', '<input type="number" min="1" max="36500" data-do-num="maxInterval" value="' + opts.maxInterval + '" style="' + inp + '" />') +
-        '<div style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
-          '<span style="font-size:12px;color:' + c.muted + ';">個人化 19 項權重與 revlog 匯出</span>' +
-          '<button type="button" id="do-open-fsrs-opt" style="padding:5px 12px;font-size:12px;font-weight:600;border-radius:5px;border:1px solid ' + c.accent + ';background:rgba(47,101,214,0.14);color:' + c.text + ';cursor:pointer;">⚡ 優化 FSRS 參數 / 匯出入權重</button>' +
-        '</div>'
-      ) +
-      sec('顯示順序與擱置兄弟卡 (Display Order & Burying)',
-        row('新卡片與複習順序', '<select data-do-sel="newReviewOrder" style="' + inp + '"><option value="mix" ' + (opts.newReviewOrder === 'mix' ? 'selected' : '') + '>與複習卡片混合</option><option value="new_first" ' + (opts.newReviewOrder === 'new_first' ? 'selected' : '') + '>先顯示新卡片</option><option value="review_first" ' + (opts.newReviewOrder === 'review_first' ? 'selected' : '') + '>先顯示複習卡片</option></select>') +
-        chk('buryNewSiblings', '擱置同筆記的新卡片兄弟卡（直到隔日）', opts.buryNewSiblings) +
-        chk('buryReviewSiblings', '擱置同筆記的複習兄弟卡（直到隔日）', opts.buryReviewSiblings) +
-        chk('buryInterdaySiblings', '擱置跨日學習兄弟卡', opts.buryInterdaySiblings)
-      ) +
-      sec('計時器與音訊 (Timers & Audio)',
-        row('最大作答記錄秒數', '<input type="number" min="10" max="600" data-do-num="maxAnswerSeconds" value="' + opts.maxAnswerSeconds + '" style="' + inp + '" />') +
-        chk('showOnScreenTimer', '在複習畫面顯示即時作答計時器', opts.showOnScreenTimer) +
-        chk('stopTimerOnAnswer', '顯示答案時停止畫面計時器', opts.stopTimerOnAnswer) +
-        chk('dontPlayAudioAuto', '不自動播放音訊', opts.dontPlayAudioAuto)
-      );
+    function readFormIntoOpts() {
+      var out = Object.assign({}, opts);
+      m.body.querySelectorAll('[data-do-num]').forEach(function (el) { out[el.getAttribute('data-do-num')] = Number(el.value); });
+      m.body.querySelectorAll('[data-do-txt]').forEach(function (el) { out[el.getAttribute('data-do-txt')] = el.value.trim(); });
+      m.body.querySelectorAll('[data-do-sel]').forEach(function (el) { out[el.getAttribute('data-do-sel')] = el.value; });
+      m.body.querySelectorAll('[data-do-chk]').forEach(function (el) { out[el.getAttribute('data-do-chk')] = el.checked; });
+      out.revPerDay = out.reviewsPerDay;
+      out.buryRevSiblings = out.buryReviewSiblings;
+      return out;
+    }
+
+    function renderForm(curOpts) {
+      var presets = loadPresets();
+      var presetNames = Object.keys(presets);
+      m.body.innerHTML =
+        sec('選項群組預設集 (Option Group Presets)',
+          '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;">' +
+            '<select id="do-preset-sel" style="flex:1;min-width:170px;padding:5px 8px;font-size:12px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgInput + ';color:' + c.text + ';">' +
+              presetNames.map(function (nm) { return '<option value="' + esc(nm) + '">' + esc(nm) + '</option>'; }).join('') +
+            '</select>' +
+            '<button type="button" id="do-preset-load" style="' + smallBtn + '">套用預設集</button>' +
+            '<button type="button" id="do-preset-save" style="' + smallBtn + '">另存新預設集</button>' +
+            '<button type="button" id="do-apply-sub" style="' + smallBtn + '">套用至子牌組</button>' +
+            '<button type="button" id="do-apply-all" style="' + smallBtn + '">套用至全部牌組</button>' +
+          '</div>' +
+          '<div id="do-preset-save-row" style="display:none;margin-top:8px;gap:6px;align-items:center;">' +
+            '<input type="text" id="do-preset-name" placeholder="輸入預設集名稱（例如：醫科考前）" style="flex:1;padding:5px 8px;font-size:12px;border-radius:5px;border:1px solid ' + c.accent + ';background:' + c.bgInput + ';color:' + c.text + ';" />' +
+            '<button type="button" id="do-preset-save-ok" style="padding:5px 12px;font-size:12px;border-radius:5px;border:none;background:' + c.accent + ';color:#fff;cursor:pointer;">儲存</button>' +
+          '</div>'
+        ) +
+        sec('每日上限 (Daily Limits)',
+          row('每日新卡片上限', '<input type="number" min="0" max="9999" data-do-num="newPerDay" value="' + curOpts.newPerDay + '" style="' + inp + '" />') +
+          row('每日複習上限', '<input type="number" min="0" max="9999" data-do-num="reviewsPerDay" value="' + curOpts.reviewsPerDay + '" style="' + inp + '" />') +
+          chk('newIgnoreReviewLimit', '新卡片忽略每日複習上限', curOpts.newIgnoreReviewLimit)
+        ) +
+        sec('新卡片與遺忘 (New Cards & Lapses)',
+          row('學習步驟 (Learning Steps)', '<input type="text" data-do-txt="learningSteps" value="' + esc(curOpts.learningSteps) + '" style="' + inp + '" />') +
+          row('畢業間隔（天）', '<input type="number" min="1" data-do-num="graduatingInterval" value="' + curOpts.graduatingInterval + '" style="' + inp + '" />') +
+          row('簡單間隔（天）', '<input type="number" min="1" data-do-num="easyInterval" value="' + curOpts.easyInterval + '" style="' + inp + '" />') +
+          row('重新學習步驟 (Relearning)', '<input type="text" data-do-txt="relearningSteps" value="' + esc(curOpts.relearningSteps) + '" style="' + inp + '" />') +
+          row('難卡門檻 (Leech 失誤次數)', '<input type="number" min="1" data-do-num="leechThreshold" value="' + curOpts.leechThreshold + '" style="' + inp + '" />') +
+          row('難卡處理動作', '<select data-do-sel="leechAction" style="' + inp + '"><option value="tag" ' + (curOpts.leechAction === 'tag' ? 'selected' : '') + '>僅加上 leech 標籤</option><option value="suspend" ' + (curOpts.leechAction === 'suspend' ? 'selected' : '') + '>暫停卡片並標記</option></select>')
+        ) +
+        sec('FSRS 記憶演算法 (Free Spaced Repetition Scheduler)',
+          chk('fsrsEnabled', '啟用 FSRS-5 演算法（建議搭配 <1d 學習步驟）', curOpts.fsrsEnabled) +
+          row('目標記憶保留率 (Desired Retention %)', '<input type="number" min="70" max="97" data-do-num="fsrsRetention" value="' + curOpts.fsrsRetention + '" style="' + inp + '" />') +
+          row('最大間隔（天）', '<input type="number" min="1" max="36500" data-do-num="maxInterval" value="' + curOpts.maxInterval + '" style="' + inp + '" />') +
+          chk('enableFuzz', '啟用間隔隨機抖動 (Interval Fuzz，避免同日堆積)', curOpts.enableFuzz !== false) +
+          '<div style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+            '<span style="font-size:12px;color:' + c.muted + ';">個人化 19 項權重與 revlog 匯出</span>' +
+            '<button type="button" id="do-open-fsrs-opt" style="padding:5px 12px;font-size:12px;font-weight:600;border-radius:5px;border:1px solid ' + c.accent + ';background:rgba(47,101,214,0.14);color:' + c.text + ';cursor:pointer;">⚡ 優化 FSRS 參數 / 匯出入權重</button>' +
+          '</div>'
+        ) +
+        sec('進階 SM-2 參數（關閉 FSRS 時生效）',
+          row('起始容易度 (Starting Ease)', '<input type="number" step="0.05" min="1.3" max="5" data-do-num="startingEase" value="' + (curOpts.startingEase || 2.5) + '" style="' + inp + '" />') +
+          row('間隔修飾係數 (Interval Modifier)', '<input type="number" step="0.05" min="0.2" max="3" data-do-num="intervalModifier" value="' + (curOpts.intervalModifier || 1.0) + '" style="' + inp + '" />') +
+          row('困難係數 (Hard Interval Factor)', '<input type="number" step="0.05" min="0.5" max="2" data-do-num="hardIntervalFactor" value="' + (curOpts.hardIntervalFactor || 1.2) + '" style="' + inp + '" />') +
+          row('簡單獎勵 (Easy Bonus)', '<input type="number" step="0.05" min="1.0" max="3" data-do-num="easyBonus" value="' + (curOpts.easyBonus || 1.3) + '" style="' + inp + '" />') +
+          row('遺忘後新間隔比例 (New Interval)', '<input type="number" step="0.05" min="0" max="1" data-do-num="newIntervalAfterLapse" value="' + (curOpts.newIntervalAfterLapse || 0) + '" style="' + inp + '" />')
+        ) +
+        sec('顯示順序與擱置兄弟卡 (Display Order & Burying)',
+          row('新卡片與複習順序', '<select data-do-sel="newReviewOrder" style="' + inp + '"><option value="mix" ' + (curOpts.newReviewOrder === 'mix' ? 'selected' : '') + '>與複習卡片混合</option><option value="new_first" ' + (curOpts.newReviewOrder === 'new_first' ? 'selected' : '') + '>先顯示新卡片</option><option value="review_first" ' + (curOpts.newReviewOrder === 'review_first' ? 'selected' : '') + '>先顯示複習卡片</option></select>') +
+          chk('buryNewSiblings', '擱置同筆記的新卡片兄弟卡（直到隔日）', curOpts.buryNewSiblings) +
+          chk('buryReviewSiblings', '擱置同筆記的複習兄弟卡（直到隔日）', curOpts.buryReviewSiblings) +
+          chk('buryInterdaySiblings', '擱置跨日學習兄弟卡', curOpts.buryInterdaySiblings)
+        ) +
+        sec('計時器與音訊 (Timers & Audio)',
+          row('最大作答記錄秒數', '<input type="number" min="10" max="600" data-do-num="maxAnswerSeconds" value="' + curOpts.maxAnswerSeconds + '" style="' + inp + '" />') +
+          chk('showOnScreenTimer', '在複習畫面顯示即時作答計時器', curOpts.showOnScreenTimer) +
+          chk('stopTimerOnAnswer', '顯示答案時停止畫面計時器', curOpts.stopTimerOnAnswer) +
+          chk('dontPlayAudioAuto', '不自動播放音訊', curOpts.dontPlayAudioAuto)
+        );
+
+      var optBtn = m.body.querySelector('#do-open-fsrs-opt');
+      if (optBtn) {
+        optBtn.onclick = function () {
+          if (window.__ANKI_OPEN_FSRS_OPTIMIZER__) window.__ANKI_OPEN_FSRS_OPTIMIZER__(deck);
+        };
+      }
+      var loadBtn = m.body.querySelector('#do-preset-load');
+      if (loadBtn) {
+        loadBtn.onclick = function () {
+          var nm = m.body.querySelector('#do-preset-sel').value;
+          var pMap = loadPresets();
+          if (pMap[nm]) {
+            opts = normalizeDeckOpts(pMap[nm]);
+            renderForm(opts);
+            showToast('已套用預設集「' + nm + '」（按儲存選項生效）');
+          }
+        };
+      }
+      var savePBtn = m.body.querySelector('#do-preset-save');
+      var savePRow = m.body.querySelector('#do-preset-save-row');
+      if (savePBtn && savePRow) {
+        savePBtn.onclick = function () {
+          savePRow.style.display = savePRow.style.display === 'flex' ? 'none' : 'flex';
+          var nmInp = m.body.querySelector('#do-preset-name');
+          if (nmInp) nmInp.focus();
+        };
+      }
+      var savePOk = m.body.querySelector('#do-preset-save-ok');
+      if (savePOk) {
+        savePOk.onclick = function () {
+          var nm = (m.body.querySelector('#do-preset-name').value || '').trim();
+          if (!nm) return;
+          var pMap = loadPresets();
+          pMap[nm] = readFormIntoOpts();
+          savePresets(pMap);
+          opts = pMap[nm];
+          renderForm(opts);
+          showToast('已儲存選項群組預設集「' + nm + '」');
+        };
+      }
+      var applySubBtn = m.body.querySelector('#do-apply-sub');
+      if (applySubBtn) {
+        applySubBtn.onclick = async function () {
+          var db = window.__ANKI_DB__;
+          var cur = readFormIntoOpts();
+          saveDeckOpts(deckId, cur);
+          if (db && deck && deck.name) {
+            var allD = await db.decks.toArray();
+            var pref = deck.name + '::';
+            var cnt = 0;
+            allD.forEach(function (d) {
+              if (d.id === deck.id || String(d.name || '').startsWith(pref)) {
+                saveDeckOpts(d.id, cur);
+                cnt++;
+              }
+            });
+            showToast('已套用設定至 ' + cnt + ' 個牌組（含子牌組）');
+          }
+        };
+      }
+      var applyAllBtn = m.body.querySelector('#do-apply-all');
+      if (applyAllBtn) {
+        applyAllBtn.onclick = async function () {
+          var db = window.__ANKI_DB__;
+          var cur = readFormIntoOpts();
+          saveDeckOpts('default', cur);
+          if (db) {
+            var allD = await db.decks.toArray();
+            allD.forEach(function (d) { saveDeckOpts(d.id, cur); });
+            showToast('已套用設定至全部 ' + allD.length + ' 個牌組');
+          }
+        };
+      }
+    }
+
+    renderForm(opts);
 
     m.foot.innerHTML =
       '<button type="button" id="do-cancel" style="padding:6px 16px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">取消</button>' +
       '<button type="button" id="do-save" style="padding:6px 18px;font-size:13px;font-weight:600;border-radius:5px;border:none;background:' + c.accent + ';color:#fff;cursor:pointer;">儲存選項</button>';
 
-    var optBtn = m.body.querySelector('#do-open-fsrs-opt');
-    if (optBtn) {
-      optBtn.onclick = function () {
-        if (window.__ANKI_OPEN_FSRS_OPTIMIZER__) {
-          window.__ANKI_OPEN_FSRS_OPTIMIZER__(deck);
-        }
-      };
-    }
-
     m.foot.querySelector('#do-cancel').onclick = function () { m.overlay.remove(); };
     m.foot.querySelector('#do-save').onclick = function () {
-      m.body.querySelectorAll('[data-do-num]').forEach(function (el) { opts[el.getAttribute('data-do-num')] = Number(el.value); });
-      m.body.querySelectorAll('[data-do-txt]').forEach(function (el) { opts[el.getAttribute('data-do-txt')] = el.value.trim(); });
-      m.body.querySelectorAll('[data-do-sel]').forEach(function (el) { opts[el.getAttribute('data-do-sel')] = el.value; });
-      m.body.querySelectorAll('[data-do-chk]').forEach(function (el) { opts[el.getAttribute('data-do-chk')] = el.checked; });
+      opts = readFormIntoOpts();
       saveDeckOpts(deckId, opts);
       m.overlay.remove();
       showToast('已儲存「' + deckName + '」的牌組選項');
@@ -204,20 +430,21 @@
   }
 
   // =========================================================================
-  // 2. 自訂學習 (Official Custom Study 6-Mode Dialog)
+  // 2. 自訂學習 (True Filtered-Deck Borrowing Custom Study 6-Mode Dialog)
   // =========================================================================
   function openCustomStudyDialog(deck) {
     var deckName = deck && deck.name ? deck.name : '';
-    var m = makeModal('anki-custom-study-dlg', '自訂學習 — ' + (deckName || '全部牌組'), 540);
+    var m = makeModal('anki-custom-study-dlg', '自訂學習 — ' + (deckName || '全部牌組'), 560);
     var c = m.c;
     var numStyle = 'width:70px;padding:3px 6px;font-size:13px;border-radius:4px;border:1px solid ' + c.border + ';background:' + c.bgInput + ';color:' + c.text + ';margin:0 4px;';
 
     m.body.innerHTML =
+      '<div style="font-size:12px;color:' + c.muted + ';margin-bottom:10px;line-height:1.5;">使用桌面版相同的「借用原卡 (Filtered Deck)」機制，不會複製重複卡片；預覽與考前衝刺模式不會破壞原始排程。</div>' +
       '<div style="display:flex;flex-direction:column;gap:10px;font-size:13px;">' +
-        '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="radio" name="cs-mode" value="forgotten" checked style="accent-color:' + c.accent + ';" /><span>複習最近遺忘的卡片（過去 <input type="number" id="cs-forgot-days" value="1" min="1" max="30" style="' + numStyle + '" /> 天內按過「重來」）</span></label>' +
-        '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="radio" name="cs-mode" value="ahead" style="accent-color:' + c.accent + ';" /><span>提前複習（將未來 <input type="number" id="cs-ahead-days" value="2" min="1" max="30" style="' + numStyle + '" /> 天內到期卡片提前加入）</span></label>' +
-        '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="radio" name="cs-mode" value="preview_new" style="accent-color:' + c.accent + ';" /><span>預覽新卡片（取此牌組最多 <input type="number" id="cs-new-cnt" value="20" min="1" max="500" style="' + numStyle + '" /> 張新卡）</span></label>' +
-        '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="radio" name="cs-mode" value="cram_all" style="accent-color:' + c.accent + ';" /><span>考前衝刺（納入此牌組所有卡片，上限 <input type="number" id="cs-cram-cnt" value="100" min="1" max="2000" style="' + numStyle + '" /> 張）</span></label>' +
+        '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="radio" name="cs-mode" value="forgotten" checked style="accent-color:' + c.accent + ';" /><span>複習最近遺忘的卡片（過去 <input type="number" id="cs-forgot-days" value="1" min="1" max="30" style="' + numStyle + '" /> 天內按過「重來」，僅練習不重排）</span></label>' +
+        '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="radio" name="cs-mode" value="ahead" style="accent-color:' + c.accent + ';" /><span>提前複習（將未來 <input type="number" id="cs-ahead-days" value="2" min="1" max="30" style="' + numStyle + '" /> 天內到期卡片提前加入，依回答重排）</span></label>' +
+        '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="radio" name="cs-mode" value="preview_new" style="accent-color:' + c.accent + ';" /><span>預覽新卡片（取此牌組最多 <input type="number" id="cs-new-cnt" value="20" min="1" max="500" style="' + numStyle + '" /> 張新卡，僅預覽不改排程）</span></label>' +
+        '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="radio" name="cs-mode" value="cram_all" style="accent-color:' + c.accent + ';" /><span>考前衝刺（納入此牌組所有卡片，上限 <input type="number" id="cs-cram-cnt" value="100" min="1" max="2000" style="' + numStyle + '" /> 張，不破壞原排程）</span></label>' +
         '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="radio" name="cs-mode" value="by_tag" style="accent-color:' + c.accent + ';" /><span>依標籤集中學習：<input type="text" id="cs-tag" placeholder="輸入標籤關鍵字" style="width:160px;padding:4px 8px;font-size:13px;border-radius:4px;border:1px solid ' + c.border + ';background:' + c.bgInput + ';color:' + c.text + ';" /></span></label>' +
         '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="radio" name="cs-mode" value="flagged" style="accent-color:' + c.accent + ';" /><span>複習已加旗標或標示 (marked) 的重點卡片</span></label>' +
       '</div>';
@@ -239,55 +466,69 @@
       }
       var cards = (await db.cards.toArray()).filter(function (cd) { return !targetIds || targetIds.has(cd.did); });
       var notes = await db.notes.toArray();
-      var noteMap = new Map(notes.map(function (n) { return [n.id, n]; }));
-      var picked = [];
+      var logs = mode === 'forgotten' ? await db.reviewLogs.toArray() : [];
 
-      if (mode === 'forgotten') {
-        var days = Math.max(1, Number(m.body.querySelector('#cs-forgot-days').value) || 1);
-        var since = Date.now() - days * 86400 * 1000;
-        var logs = await db.reviewLogs.toArray();
-        var lapsedIds = new Set(logs.filter(function (l) { return l.rating === 1 && l.reviewedAt >= since; }).map(function (l) { return l.cardId; }));
-        picked = cards.filter(function (cd) { return lapsedIds.has(cd.id) || (cd.lapses || 0) > 0; });
-      } else if (mode === 'ahead') {
-        picked = cards.filter(function (cd) { return cd.queue >= 0; });
-      } else if (mode === 'preview_new') {
-        var limN = Math.max(1, Number(m.body.querySelector('#cs-new-cnt').value) || 20);
-        picked = cards.filter(function (cd) { return cd.queue === 0; }).slice(0, limN);
-      } else if (mode === 'cram_all') {
-        var limC = Math.max(1, Number(m.body.querySelector('#cs-cram-cnt').value) || 100);
-        picked = cards.filter(function (cd) { return cd.queue !== -1; }).slice(0, limC);
-      } else if (mode === 'by_tag') {
-        var tv = (m.body.querySelector('#cs-tag').value || '').trim().toLowerCase();
-        picked = cards.filter(function (cd) {
-          var nt = noteMap.get(cd.nid);
-          return nt && Array.isArray(nt.tags) && nt.tags.some(function (t) { return t.toLowerCase().includes(tv); });
-        });
-      } else if (mode === 'flagged') {
-        picked = cards.filter(function (cd) {
-          var nt = noteMap.get(cd.nid);
-          var hasMark = nt && Array.isArray(nt.tags) && nt.tags.includes('marked');
-          return (cd.flags && cd.flags > 0) || hasMark;
-        });
-      }
+      var params = {
+        days: mode === 'ahead'
+          ? Math.max(1, Number(m.body.querySelector('#cs-ahead-days').value) || 2)
+          : Math.max(1, Number(m.body.querySelector('#cs-forgot-days').value) || 1),
+        limit: mode === 'preview_new'
+          ? Math.max(1, Number(m.body.querySelector('#cs-new-cnt').value) || 20)
+          : Math.max(1, Number(m.body.querySelector('#cs-cram-cnt').value) || 100),
+        tag: (m.body.querySelector('#cs-tag').value || '').trim(),
+        reschedule: false
+      };
 
-      if (picked.length === 0) {
+      var result = selectCustomStudyCards(cards, notes, logs, mode, params, Date.now());
+      if (result.cards.length === 0) {
         showToast('找不到符合此自訂學習條件的卡片');
         return;
       }
 
       var newId = Date.now();
+      var nowSec = Math.floor(newId / 1000);
       var title = '自訂學習階段 (' + (deckName ? deckName.split('::').pop() : '全部') + ')';
-      var nowSec = Math.floor(Date.now() / 1000);
-      var newDeck = { id: newId, name: title, description: 'Custom Study: ' + mode, createdAt: nowSec };
-      var clones = picked.map(function (cd, i) { return Object.assign({}, cd, { id: newId + i + 1, did: newId, queue: 0, mod: nowSec }); });
+      var newDeck = {
+        id: newId,
+        name: title,
+        description: 'Custom Study: ' + mode,
+        isFiltered: true,
+        filteredConfig: {
+          query1: deckName ? ('deck:"' + deckName + '"') : '',
+          limit1: result.cards.length,
+          order1: 'due',
+          enableSecond: false,
+          reschedule: result.reschedule,
+          customStudyMode: mode
+        },
+        createdAt: nowSec
+      };
+      // True odid borrowing (no duplicate cards created!)
+      var borrowed = result.cards.map(function (cd, idx) {
+        return Object.assign({}, cd, {
+          odid: cd.did,
+          odue: cd.due,
+          oqueue: cd.queue,
+          otype: cd.type,
+          oivl: cd.ivl,
+          ofactor: cd.factor,
+          oreps: cd.reps,
+          olapses: cd.lapses,
+          oleft: cd.left,
+          did: newId,
+          due: result.reschedule ? cd.due : (idx + 1),
+          queue: result.reschedule ? cd.queue : 1,
+          mod: nowSec
+        });
+      });
 
       await db.transaction('rw', [db.decks, db.cards], async function () {
         await db.decks.put(newDeck);
-        await db.cards.bulkPut(clones);
+        await db.cards.bulkPut(borrowed);
       });
       m.overlay.remove();
-      showToast('已建立自訂學習階段（共 ' + clones.length + ' 張卡片）');
-      setTimeout(function () { window.location.reload(); }, 400);
+      showToast('已建立自訂學習階段（借用 ' + borrowed.length + ' 張原卡，不產生重複）');
+      setTimeout(function () { window.location.reload(); }, 450);
     };
   }
 
@@ -392,19 +633,23 @@
   async function setDueDatePrompt(card) {
     var db = window.__ANKI_DB__;
     if (!db || !card) return;
-    var input = window.prompt('設定到期日（例如：0 = 今天、3 = 3天後、1-7 = 隨機1至7天後）：', '0');
+    var input = window.prompt('設定到期日（預設保留原間隔 ivl；加 ! 可同時改寫間隔，例如 0、3、1-7 或 5!）：', '0');
     if (input == null) return;
+    var raw = input.trim();
+    var alsoUpdateIvl = raw.endsWith('!');
+    var expr = alsoUpdateIvl ? raw.slice(0, -1).trim() : raw;
     var days = 0;
-    var range = input.trim().match(/^(\d+)\s*-\s*(\d+)$/);
+    var range = expr.match(/^(\d+)\s*-\s*(\d+)$/);
     if (range) {
       var lo = Number(range[1]), hi = Number(range[2]);
       days = lo + Math.floor(Math.random() * (Math.max(lo, hi) - lo + 1));
     } else {
-      days = Math.max(0, Number(input.trim()) || 0);
+      days = Math.max(0, Number(expr) || 0);
     }
     var dueTs = Math.floor(Date.now() / 1000) + days * 86400;
-    await db.cards.update(card.id, { queue: 2, type: 2, ivl: Math.max(1, days), due: dueTs });
-    showToast('已將到期日設為 ' + (days === 0 ? '今天' : days + ' 天後'));
+    var nextIvl = alsoUpdateIvl ? Math.max(1, days) : (Number(card.ivl) > 0 ? Number(card.ivl) : Math.max(1, days));
+    await db.cards.update(card.id, { queue: 2, type: 2, ivl: nextIvl, due: dueTs });
+    showToast('已將到期日設為 ' + (days === 0 ? '今天' : days + ' 天後') + (alsoUpdateIvl ? ('（同時更新間隔為 ' + nextIvl + ' 天）') : '（已保留原本間隔）'));
   }
 
   async function forgetCard(card, reloadCb) {
@@ -663,8 +908,56 @@
     }
   });
 
+  // =========================================================================
+  // 8. EDITOR PASTE-IMAGE AUTO-SAVE TO MEDIA (db.media + <img src="...">)
+  // =========================================================================
+  window.addEventListener('paste', async function (ev) {
+    if (document.getElementById('anki-io-studio-dlg')) return;
+    var target = ev.target;
+    if (!target) return;
+    var isEditable = target.tagName === 'TEXTAREA' || target.isContentEditable;
+    if (!isEditable) return;
+    var items = ev.clipboardData && ev.clipboardData.items;
+    if (!items) return;
+    var imgFile = null;
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].type && items[i].type.startsWith('image/')) {
+        imgFile = items[i].getAsFile();
+        break;
+      }
+    }
+    if (!imgFile) return;
+    var db = window.__ANKI_DB__;
+    if (!db || !db.media) return;
+    ev.preventDefault();
+    var ext = (imgFile.type.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '') || 'png';
+    var filename = 'paste_' + Date.now() + '.' + ext;
+    try {
+      await db.media.put({ name: filename, blob: imgFile, mimeType: imgFile.type || 'image/png' });
+      var tagHtml = '<img src="' + filename + '">';
+      if (target.tagName === 'TEXTAREA') {
+        var start = target.selectionStart || 0;
+        var end = target.selectionEnd || 0;
+        var val = target.value || '';
+        var nextVal = val.slice(0, start) + tagHtml + val.slice(end);
+        var setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+        if (setter) setter.call(target, nextVal);
+        else target.value = nextVal;
+        target.selectionStart = target.selectionEnd = start + tagHtml.length;
+        target.dispatchEvent(new Event('input', { bubbles: true }));
+      } else if (target.isContentEditable) {
+        document.execCommand('insertText', false, tagHtml);
+      }
+      showToast('已自動儲存剪貼簿圖片至媒體庫：' + filename);
+    } catch (e) {
+      showToast('圖片貼上儲存失敗');
+    }
+  });
+
+  window.__ANKI_GET_DECK_OPTS__ = getDeckOpts;
   window.__ANKI_OPEN_DECK_OPTIONS__ = openDeckOptionsDialog;
   window.__ANKI_OPEN_CUSTOM_STUDY__ = openCustomStudyDialog;
+  window.__ANKI_CUSTOM_STUDY_SELECT__ = selectCustomStudyCards;
   window.__ANKI_OPEN_MORE_MENU__ = openMoreMenu;
   window.__ANKI_OPEN_CARD_INFO__ = openCardInfoDialog;
   window.__ANKI_UNBURY_ALL__ = unburyAllCards;

@@ -230,8 +230,29 @@
       else mediaManifest[name] = Number(rm.updatedAt || 0) > Number(lm.updatedAt || 0) ? rm : lm;
     });
 
+    var remoteNewer = Number(remoteSnap.updatedAt || 0) > Number(localSnap.updatedAt || 0);
+    var mergedDeckOptions = remoteNewer
+      ? Object.assign({}, localSnap.deckOptions || {}, remoteSnap.deckOptions || {})
+      : Object.assign({}, remoteSnap.deckOptions || {}, localSnap.deckOptions || {});
+    var mergedPreferences = remoteNewer
+      ? Object.assign({}, localSnap.preferences || {}, remoteSnap.preferences || {})
+      : Object.assign({}, remoteSnap.preferences || {}, localSnap.preferences || {});
+    var mergedAddons = remoteNewer
+      ? Object.assign({}, localSnap.addons || {}, remoteSnap.addons || {})
+      : Object.assign({}, remoteSnap.addons || {}, localSnap.addons || {});
+    var mergedSavedSearches = (function () {
+      var byName = new Map();
+      (remoteNewer ? [localSnap.savedSearches, remoteSnap.savedSearches] : [remoteSnap.savedSearches, localSnap.savedSearches]).forEach(function (arr) {
+        if (!Array.isArray(arr)) return;
+        arr.forEach(function (it) {
+          if (it && it.name) byName.set(String(it.name), it);
+        });
+      });
+      return Array.from(byName.values());
+    })();
+
     return {
-      version: 2,
+      version: 3,
       profileId: localSnap.profileId || remoteSnap.profileId || 'default',
       updatedAt: Date.now(),
       decks: decksRes.items,
@@ -241,6 +262,10 @@
       reviewLogs: mergeReviewLogs(localSnap.reviewLogs, remoteSnap.reviewLogs),
       fsrsState: mergeFsrsStateSmart(localSnap.fsrsState, remoteSnap.fsrsState, tombstones.cards),
       fsrsWeights: mergeFsrsWeightsSmart(localSnap.fsrsWeights, remoteSnap.fsrsWeights, localSnap.updatedAt, remoteSnap.updatedAt),
+      deckOptions: mergedDeckOptions,
+      preferences: mergedPreferences,
+      savedSearches: mergedSavedSearches,
+      addons: mergedAddons,
       tombstones: tombstones,
       mediaManifest: mediaManifest,
       _meta: {
@@ -351,13 +376,23 @@
   // =========================================================================
   function loadTombstones() {
     try {
+      if (window.__ANKI_STORE__ && window.__ANKI_STORE__.getTombstones) {
+        return normalizeTombstones(window.__ANKI_STORE__.getTombstones());
+      }
       return normalizeTombstones(JSON.parse(localStorage.getItem(TOMBSTONES_KEY) || '{}'));
     } catch (e) {
       return normalizeTombstones({});
     }
   }
   function saveTombstones(t) {
-    try { localStorage.setItem(TOMBSTONES_KEY, JSON.stringify(normalizeTombstones(t))); } catch (e) {}
+    try {
+      var norm = normalizeTombstones(t);
+      if (window.__ANKI_STORE__ && window.__ANKI_STORE__.setTombstones) {
+        window.__ANKI_STORE__.setTombstones(norm);
+      } else {
+        localStorage.setItem(TOMBSTONES_KEY, JSON.stringify(norm));
+      }
+    } catch (e) {}
   }
   function recordTombstone(table, key) {
     if (key == null) return;
@@ -535,12 +570,16 @@
   async function exportLocalSnapshot() {
     var db = window.__ANKI_DB__;
     var prof = window.__ANKI_PROFILE__ || { id: 'default', name: '使用者 1' };
-    var fsrsState = {};
-    var fsrsWeights = {};
-    try { fsrsState = JSON.parse(localStorage.getItem('anki_ipad_fsrs_state_v1') || '{}') || {}; } catch (e) {}
-    try { fsrsWeights = JSON.parse(localStorage.getItem('anki_ipad_fsrs_weights_v1') || '{}') || {}; } catch (e) {}
+    var store = window.__ANKI_STORE__;
+    var fsrsState = store ? store.getFsrsState() : {};
+    var fsrsWeights = store ? store.getFsrsWeights() : {};
+    var deckOptions = store ? store.getDeckOptionsMap() : {};
+    var savedSearches = store ? store.getSavedSearches() : [];
+    var preferences = window.__ANKI_PREFS__ || {};
+    var addons = {};
+    try { addons = JSON.parse(localStorage.getItem('anki_ipad_addons_v1') || '{}') || {}; } catch (e) {}
     return {
-      version: 2,
+      version: 3,
       profileId: prof.id,
       profileName: prof.name,
       updatedAt: Date.now(),
@@ -551,12 +590,17 @@
       reviewLogs: await db.reviewLogs.toArray(),
       fsrsState: fsrsState,
       fsrsWeights: fsrsWeights,
+      deckOptions: deckOptions,
+      preferences: preferences,
+      savedSearches: savedSearches,
+      addons: addons,
       tombstones: loadTombstones()
     };
   }
 
   async function applySnapshotToLocal(snap) {
     var db = window.__ANKI_DB__;
+    var store = window.__ANKI_STORE__;
     window.__ANKI_GDRIVE_APPLYING__ = true;
     try {
       await db.transaction('rw', [db.decks, db.models, db.notes, db.cards, db.reviewLogs], async function () {
@@ -572,10 +616,27 @@
         if (snap.reviewLogs && snap.reviewLogs.length) await db.reviewLogs.bulkPut(snap.reviewLogs);
       });
       if (snap.fsrsState) {
-        try { localStorage.setItem('anki_ipad_fsrs_state_v1', JSON.stringify(snap.fsrsState)); } catch (e) {}
+        if (store) store.setFsrsState(snap.fsrsState);
+        else try { localStorage.setItem('anki_ipad_fsrs_state_v1', JSON.stringify(snap.fsrsState)); } catch (e) {}
       }
       if (snap.fsrsWeights && Object.keys(snap.fsrsWeights).length > 0) {
-        try { localStorage.setItem('anki_ipad_fsrs_weights_v1', JSON.stringify(snap.fsrsWeights)); } catch (e) {}
+        if (store) store.setFsrsWeights(snap.fsrsWeights);
+        else try { localStorage.setItem('anki_ipad_fsrs_weights_v1', JSON.stringify(snap.fsrsWeights)); } catch (e) {}
+      }
+      if (snap.deckOptions && typeof snap.deckOptions === 'object') {
+        if (store) store.setDeckOptionsMap(snap.deckOptions);
+      }
+      if (Array.isArray(snap.savedSearches)) {
+        if (store) store.setSavedSearches(snap.savedSearches);
+      }
+      if (snap.preferences && typeof snap.preferences === 'object') {
+        try {
+          localStorage.setItem('anki_ipad_prefs_v1', JSON.stringify(snap.preferences));
+          window.__ANKI_PREFS__ = Object.assign({}, window.__ANKI_PREFS__ || {}, snap.preferences);
+        } catch (e) {}
+      }
+      if (snap.addons && typeof snap.addons === 'object') {
+        try { localStorage.setItem('anki_ipad_addons_v1', JSON.stringify(snap.addons)); } catch (e) {}
       }
       if (snap.tombstones) {
         saveTombstones(snap.tombstones);

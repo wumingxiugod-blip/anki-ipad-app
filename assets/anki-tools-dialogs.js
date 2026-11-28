@@ -160,10 +160,258 @@
     };
   }
 
+  // =========================================================================
+  // PURE FILTERED DECK ENGINE (Desktop odid/odue Borrowing + 2nd Filter)
+  // =========================================================================
+  function sortFilteredMatches(list, order, randFn) {
+    var arr = list.slice();
+    var rnd = typeof randFn === 'function' ? randFn : Math.random;
+    if (order === 'random') {
+      for (var i = arr.length - 1; i > 0; i--) {
+        var j = Math.floor(rnd() * (i + 1));
+        var tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
+      }
+    } else if (order === 'added') {
+      arr.sort(function (a, b) { return (b.id || 0) - (a.id || 0); });
+    } else if (order === 'lapses') {
+      arr.sort(function (a, b) { return (b.lapses || 0) - (a.lapses || 0); });
+    } else if (order === 'ivl_asc') {
+      arr.sort(function (a, b) { return (a.ivl || 0) - (b.ivl || 0); });
+    } else if (order === 'ivl_desc') {
+      arr.sort(function (a, b) { return (b.ivl || 0) - (a.ivl || 0); });
+    } else if (order === 'due') {
+      arr.sort(function (a, b) { return (a.due || 0) - (b.due || 0); });
+    } else {
+      // oldest seen / due first
+      arr.sort(function (a, b) { return (a.due || 0) - (b.due || 0); });
+    }
+    return arr;
+  }
+
+  function borrowCardForFilteredDeck(cd, filteredDeckId, idx, reschedule, nowSec) {
+    return Object.assign({}, cd, {
+      odid: cd.odid != null ? cd.odid : cd.did,
+      odue: cd.odue != null ? cd.odue : cd.due,
+      oqueue: cd.oqueue != null ? cd.oqueue : cd.queue,
+      otype: cd.otype != null ? cd.otype : cd.type,
+      oivl: cd.oivl != null ? cd.oivl : cd.ivl,
+      ofactor: cd.ofactor != null ? cd.ofactor : cd.factor,
+      oreps: cd.oreps != null ? cd.oreps : cd.reps,
+      olapses: cd.olapses != null ? cd.olapses : cd.lapses,
+      oleft: cd.oleft != null ? cd.oleft : cd.left,
+      did: filteredDeckId,
+      due: reschedule ? (cd.due || idx) : (idx + 1),
+      queue: reschedule ? (cd.queue === 0 ? 0 : cd.queue) : 1,
+      mod: nowSec
+    });
+  }
+
+  function emptyFilteredDeckCards(allCards, filteredDeckId, nowSec) {
+    var ts = nowSec != null ? nowSec : Math.floor(Date.now() / 1000);
+    var restored = [];
+    (allCards || []).forEach(function (cd) {
+      if (cd.did === filteredDeckId && cd.odid != null) {
+        var next = Object.assign({}, cd, {
+          did: cd.odid,
+          due: cd.odue != null ? cd.odue : cd.due,
+          queue: cd.oqueue != null ? cd.oqueue : cd.queue,
+          type: cd.otype != null ? cd.otype : cd.type,
+          ivl: cd.oivl != null ? cd.oivl : cd.ivl,
+          factor: cd.ofactor != null ? cd.ofactor : cd.factor,
+          reps: cd.oreps != null ? cd.oreps : cd.reps,
+          lapses: cd.olapses != null ? cd.olapses : cd.lapses,
+          left: cd.oleft != null ? cd.oleft : cd.left,
+          mod: ts
+        });
+        delete next.odid;
+        delete next.odue;
+        delete next.oqueue;
+        delete next.otype;
+        delete next.oivl;
+        delete next.ofactor;
+        delete next.oreps;
+        delete next.olapses;
+        delete next.oleft;
+        restored.push(next);
+      }
+    });
+    return restored;
+  }
+
+  function buildFilteredDeckPlan(data, config, evalSearchFn, randFn) {
+    var allDecks = Array.isArray(data && data.decks) ? data.decks : [];
+    var allModels = Array.isArray(data && data.models) ? data.models : [];
+    var allNotes = Array.isArray(data && data.notes) ? data.notes : [];
+    var allCards = Array.isArray(data && data.cards) ? data.cards : [];
+    var nowMs = (config && config.nowMs) ? Number(config.nowMs) : Date.now();
+    var nowSec = Math.floor(nowMs / 1000);
+    var deckId = (config && config.deckId) ? Number(config.deckId) : nowMs;
+    var name = String((config && config.name) || 'Filtered Deck').trim() || 'Filtered Deck';
+    var query1 = String((config && config.query1) != null ? config.query1 : 'is:due').trim();
+    var limit1 = Math.max(1, Number((config && config.limit1) || 100));
+    var order1 = String((config && config.order1) || 'random');
+    var enableSecond = Boolean(config && config.enableSecond);
+    var query2 = String((config && config.query2) || '').trim();
+    var limit2 = Math.max(1, Number((config && config.limit2) || 50));
+    var order2 = String((config && config.order2) || 'random');
+    var reschedule = config && config.reschedule !== false;
+
+    // If rebuilding an existing filtered deck, conceptually restore its borrowed cards first
+    var restoredPrior = emptyFilteredDeckCards(allCards, deckId, nowSec);
+    var restoredMap = new Map(restoredPrior.map(function (c) { return [c.id, c]; }));
+    var workingCards = allCards.map(function (c) { return restoredMap.get(c.id) || c; });
+
+    var deckMap = new Map(allDecks.map(function (d) { return [d.id, String(d.name || '')]; }));
+    var modelMap = new Map(allModels.map(function (m) { return [m.id, m]; }));
+    var noteMap = new Map(allNotes.map(function (n) { return [n.id, n]; }));
+
+    // Only borrow non-suspended/non-buried cards that are not already borrowed by ANOTHER filtered deck
+    var eligible = workingCards.filter(function (cd) {
+      if (cd.odid != null && cd.did !== deckId) return false;
+      if (cd.queue < 0) return false;
+      return true;
+    });
+
+    function runFilter(q, pool) {
+      if (typeof evalSearchFn === 'function') {
+        return pool.filter(function (cd) {
+          var nt = noteMap.get(cd.nid);
+          return evalSearchFn(q, {
+            card: cd,
+            note: nt,
+            model: nt ? modelMap.get(nt.mid) : null,
+            deckName: deckMap.get(cd.did) || ''
+          });
+        });
+      }
+      return pool.slice();
+    }
+
+    var matches1 = sortFilteredMatches(runFilter(query1, eligible), order1, randFn).slice(0, limit1);
+    var chosenIds = new Set(matches1.map(function (c) { return c.id; }));
+    var matches2 = [];
+    if (enableSecond && query2) {
+      var remainingPool = eligible.filter(function (c) { return !chosenIds.has(c.id); });
+      matches2 = sortFilteredMatches(runFilter(query2, remainingPool), order2, randFn).slice(0, limit2);
+      matches2.forEach(function (c) { chosenIds.add(c.id); });
+    }
+
+    var combined = matches1.concat(matches2);
+    var borrowedCards = combined.map(function (cd, idx) {
+      return borrowCardForFilteredDeck(cd, deckId, idx, reschedule, nowSec);
+    });
+
+    // Any previously borrowed cards that were NOT re-selected remain restored
+    var returnedCards = restoredPrior.filter(function (c) { return !chosenIds.has(c.id); });
+
+    var deck = {
+      id: deckId,
+      name: name,
+      description: '篩選牌組：' + query1 + (enableSecond && query2 ? ' ＋ ' + query2 : ''),
+      isFiltered: true,
+      filteredConfig: {
+        query1: query1,
+        limit1: limit1,
+        order1: order1,
+        enableSecond: enableSecond,
+        query2: query2,
+        limit2: limit2,
+        order2: order2,
+        reschedule: reschedule
+      },
+      createdAt: nowSec
+    };
+
+    return {
+      deck: deck,
+      borrowedCards: borrowedCards,
+      returnedCards: returnedCards,
+      count1: matches1.length,
+      count2: matches2.length
+    };
+  }
+
+  // =========================================================================
+  // PURE EMPTY CARDS DETECTOR (Anki Desktop Tools -> Empty Cards)
+  // =========================================================================
+  function evaluateSimpleTemplateFront(qfmt, note, model) {
+    var html = String(qfmt || '');
+    var fldNames = (model && Array.isArray(model.flds)) ? model.flds.map(function (f) { return f.name; }) : [];
+    var fldVals = {};
+    fldNames.forEach(function (nm, i) {
+      fldVals[nm] = String((note && Array.isArray(note.flds) && note.flds[i]) || '');
+    });
+    // Resolve conditional blocks {{#Field}}...{{/Field}} and {{^Field}}...{{/Field}}
+    for (var pass = 0; pass < 3; pass++) {
+      html = html.replace(/\{\{#([^}]+)\}\}([\s\S]*?)\{\{\/\1\}\}/g, function (_, k, inner) {
+        var v = String(fldVals[k.trim()] || '').replace(/<[^>]+>/g, '').trim();
+        return v || /<img|\[sound:/i.test(fldVals[k.trim()] || '') ? inner : '';
+      });
+      html = html.replace(/\{\{\^([^}]+)\}\}([\s\S]*?)\{\{\/\1\}\}/g, function (_, k, inner) {
+        var v = String(fldVals[k.trim()] || '').replace(/<[^>]+>/g, '').trim();
+        return v || /<img|\[sound:/i.test(fldVals[k.trim()] || '') ? '' : inner;
+      });
+    }
+    html = html.replace(/\{\{(?:[a-zA-Z0-9_-]+:)?([^}]+)\}\}/g, function (_, k) {
+      var key = k.trim();
+      if (Object.prototype.hasOwnProperty.call(fldVals, key)) return fldVals[key];
+      return '';
+    });
+    return html;
+  }
+
+  function findEmptyCards(data) {
+    var cards = Array.isArray(data && data.cards) ? data.cards : [];
+    var notes = Array.isArray(data && data.notes) ? data.notes : [];
+    var models = Array.isArray(data && data.models) ? data.models : [];
+    var noteMap = new Map(notes.map(function (n) { return [n.id, n]; }));
+    var modelMap = new Map(models.map(function (m) { return [m.id, m]; }));
+    var empty = [];
+
+    cards.forEach(function (cd) {
+      var nt = noteMap.get(cd.nid);
+      if (!nt) {
+        empty.push({ card: cd, note: null, model: null, reason: '找不到對應的筆記 (Orphan card)' });
+        return;
+      }
+      var mo = modelMap.get(nt.mid);
+      if (!mo) {
+        empty.push({ card: cd, note: nt, model: null, reason: '找不到筆記類型 (Missing model)' });
+        return;
+      }
+      var isCloze = mo.type === 1 || (Array.isArray(mo.tmpls) && mo.tmpls.some(function (t) { return /\{\{cloze:/i.test(String(t.qfmt || '')); }));
+      if (isCloze) {
+        var ordNum = Number(cd.ord || 0) + 1;
+        var re = new RegExp('\\{\\{c' + ordNum + '::', 'i');
+        var joined = Array.isArray(nt.flds) ? nt.flds.join('\n') : '';
+        if (!re.test(joined)) {
+          empty.push({ card: cd, note: nt, model: mo, reason: '克漏字 {{c' + ordNum + '::...}} 已不存在' });
+        }
+        return;
+      }
+      var tmpl = Array.isArray(mo.tmpls) ? (mo.tmpls[cd.ord || 0] || null) : null;
+      if (!tmpl) {
+        empty.push({ card: cd, note: nt, model: mo, reason: '卡片範本 #' + ((cd.ord || 0) + 1) + ' 已被移除' });
+        return;
+      }
+      var rendered = evaluateSimpleTemplateFront(tmpl.qfmt, nt, mo);
+      var hasMedia = /<img|<svg|<audio|<video|\[sound:/i.test(rendered);
+      var visible = rendered.replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, '').replace(/&nbsp;/gi, ' ').trim();
+      if (!hasMedia && !visible) {
+        empty.push({ card: cd, note: nt, model: mo, reason: '正面渲染結果為空白' });
+      }
+    });
+
+    return empty;
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       auditDatabaseIntegrity: auditDatabaseIntegrity,
-      buildDatabaseRepairPlan: buildDatabaseRepairPlan
+      buildDatabaseRepairPlan: buildDatabaseRepairPlan,
+      buildFilteredDeckPlan: buildFilteredDeckPlan,
+      emptyFilteredDeckCards: emptyFilteredDeckCards,
+      findEmptyCards: findEmptyCards
     };
     return;
   }
@@ -808,22 +1056,94 @@
   }
 
   // =========================================================================
-  // 5. 建立篩選牌組 (Filtered Deck Options, shortcut: F)
+  // 5. 建立 / 管理篩選牌組 (True Filtered Decks with odid/odue, 2nd Filter, Rebuild & Empty)
   // =========================================================================
-  async function openFilteredDeckDialog() {
+  async function emptyFilteredDeckById(deckId) {
+    var db = window.__ANKI_DB__;
+    if (!db) return 0;
+    var allCards = await db.cards.toArray();
+    var restored = emptyFilteredDeckCards(allCards, deckId);
+    if (restored.length > 0) {
+      await db.cards.bulkPut(restored);
+    }
+    return restored.length;
+  }
+
+  async function rebuildFilteredDeckById(deckId) {
+    var db = window.__ANKI_DB__;
+    if (!db) return { count: 0 };
+    var deck = await db.decks.get(deckId);
+    if (!deck || !deck.isFiltered || !deck.filteredConfig) return { count: 0 };
+    var data = {
+      decks: await db.decks.toArray(),
+      models: await db.models.toArray(),
+      notes: await db.notes.toArray(),
+      cards: await db.cards.toArray()
+    };
+    var cfg = Object.assign({}, deck.filteredConfig, { deckId: deck.id, name: deck.name });
+    var plan = buildFilteredDeckPlan(data, cfg, window.__ANKI_EVAL_SEARCH__);
+    await db.transaction('rw', [db.decks, db.cards], async function () {
+      await db.decks.put(plan.deck);
+      if (plan.returnedCards.length > 0) await db.cards.bulkPut(plan.returnedCards);
+      if (plan.borrowedCards.length > 0) await db.cards.bulkPut(plan.borrowedCards);
+    });
+    return { count: plan.borrowedCards.length, returned: plan.returnedCards.length };
+  }
+
+  async function openFilteredDeckDialog(editDeck) {
     var now = new Date();
     var hh = String(now.getHours()).padStart(2, '0');
     var mm = String(now.getMinutes()).padStart(2, '0');
-    var defaultName = 'Filtered Deck ' + hh + ':' + mm;
-    var shell = makeModalShell('anki-filtered-deck-dlg', '「' + defaultName + '」的選項', 580);
+    var isEditing = Boolean(editDeck && editDeck.isFiltered);
+    var cfg = (isEditing && editDeck.filteredConfig) ? editDeck.filteredConfig : {};
+    var defaultName = isEditing ? editDeck.name : ('Filtered Deck ' + hh + ':' + mm);
+    var shell = makeModalShell('anki-filtered-deck-dlg', isEditing ? ('編輯篩選牌組 — ' + defaultName) : '篩選牌組（借用原卡，不重複複製）', 640);
     var c = shell.c;
     var db = window.__ANKI_DB__;
     if (!db) { shell.overlay.remove(); return; }
 
+    var allDecksNow = await db.decks.toArray();
+    var allCardsNow = await db.cards.toArray();
+    var existingFiltered = allDecksNow.filter(function (d) { return d.isFiltered; });
+
     var inputStyle = 'width:100%;padding:6px 9px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgList + ';color:' + c.text + ';outline:none;';
+    var btnStyle = 'padding:4px 10px;font-size:12px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;';
+
+    var existingHtml = existingFiltered.length > 0
+      ? '<fieldset style="border:1px solid ' + c.border + ';border-radius:6px;padding:10px 12px;margin:0 0 12px;">' +
+          '<legend style="font-size:12px;font-weight:600;padding:0 6px;">現有篩選牌組（可重建或清空歸還原牌組）</legend>' +
+          existingFiltered.map(function (fd) {
+            var cnt = allCardsNow.filter(function (x) { return x.did === fd.id; }).length;
+            return '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid ' + c.border + ';font-size:12px;">' +
+              '<div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><strong>' + esc(fd.name) + '</strong> <span style="color:' + c.muted + ';">(' + cnt + ' 張 · ' + (fd.filteredConfig && fd.filteredConfig.reschedule === false ? '僅預覽不改排程' : '重新排程') + ')</span></div>' +
+              '<div style="display:flex;gap:5px;flex-shrink:0;">' +
+                '<button type="button" data-fd-rebuild="' + fd.id + '" style="' + btnStyle + '">重建</button>' +
+                '<button type="button" data-fd-empty="' + fd.id + '" style="' + btnStyle + '">清空歸還</button>' +
+                '<button type="button" data-fd-del="' + fd.id + '" style="' + btnStyle + 'color:#f87171;">刪除</button>' +
+              '</div>' +
+            '</div>';
+          }).join('') +
+        '</fieldset>'
+      : '';
+
+    function orderOptions(selVal) {
+      var list = [
+        ['random', '隨機'],
+        ['oldest', '最久未複習'],
+        ['due', '即將到期優先'],
+        ['added', '最新加入'],
+        ['lapses', '失誤次數最多'],
+        ['ivl_asc', '間隔由短到長'],
+        ['ivl_desc', '間隔由長到短']
+      ];
+      return list.map(function (pair) {
+        return '<option value="' + pair[0] + '" ' + (selVal === pair[0] ? 'selected' : '') + '>' + pair[1] + '</option>';
+      }).join('');
+    }
 
     shell.body.innerHTML =
       '<div style="overflow-y:auto;flex:1;min-height:0;">' +
+        existingHtml +
         '<fieldset style="border:1px solid ' + c.border + ';border-radius:6px;padding:12px 14px;margin:0 0 12px;">' +
           '<legend style="font-size:12px;font-weight:600;padding:0 6px;">牌組</legend>' +
           '<div style="display:grid;grid-template-columns:56px 1fr;align-items:center;gap:8px;font-size:13px;">' +
@@ -832,116 +1152,249 @@
           '</div>' +
         '</fieldset>' +
         '<fieldset style="border:1px solid ' + c.border + ';border-radius:6px;padding:12px 14px;margin:0 0 12px;">' +
-          '<legend style="font-size:12px;font-weight:600;padding:0 6px;">篩選器</legend>' +
+          '<legend style="font-size:12px;font-weight:600;padding:0 6px;">主要篩選器 (Filter 1)</legend>' +
           '<div style="display:grid;grid-template-columns:56px 1fr;align-items:center;gap:8px;font-size:13px;margin-bottom:10px;">' +
             '<span>搜尋</span>' +
-            '<input type="text" id="fd-query" value="is:due" placeholder="例如：deck:生殖學 is:due 或 tag:ch15" style="' + inputStyle + ';border:1.5px solid ' + c.accent + ';" />' +
+            '<input type="text" id="fd-query" value="' + esc(cfg.query1 != null ? cfg.query1 : 'is:due') + '" placeholder="例如：deck:生理學 is:due 或 tag:exam" style="' + inputStyle + ';border:1.5px solid ' + c.accent + ';" />' +
           '</div>' +
           '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;">' +
             '<span>上限為</span>' +
-            '<input type="number" id="fd-limit" min="1" max="9999" value="100" style="width:90px;padding:5px 8px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgList + ';color:' + c.text + ';" />' +
+            '<input type="number" id="fd-limit" min="1" max="9999" value="' + (cfg.limit1 || 100) + '" style="width:90px;padding:5px 8px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgList + ';color:' + c.text + ';" />' +
             '<span>張卡片，選取方式：</span>' +
             '<select id="fd-order" style="flex:1;min-width:140px;padding:5px 8px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgList + ';color:' + c.text + ';">' +
-              '<option value="random">隨機</option>' +
-              '<option value="oldest">最久未複習</option>' +
-              '<option value="added">最新加入</option>' +
-              '<option value="lapses">失誤次數最多</option>' +
+              orderOptions(cfg.order1 || 'random') +
+            '</select>' +
+          '</div>' +
+        '</fieldset>' +
+        '<fieldset id="fd-second-box" style="display:' + (cfg.enableSecond ? 'block' : 'none') + ';border:1px solid ' + c.border + ';border-radius:6px;padding:12px 14px;margin:0 0 12px;">' +
+          '<legend style="font-size:12px;font-weight:600;padding:0 6px;">次要篩選器 (Filter 2)</legend>' +
+          '<div style="display:grid;grid-template-columns:56px 1fr;align-items:center;gap:8px;font-size:13px;margin-bottom:10px;">' +
+            '<span>搜尋</span>' +
+            '<input type="text" id="fd-query2" value="' + esc(cfg.query2 || 'is:new') + '" placeholder="例如：is:new 或 rated:1:1" style="' + inputStyle + '" />' +
+          '</div>' +
+          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;">' +
+            '<span>上限為</span>' +
+            '<input type="number" id="fd-limit2" min="1" max="9999" value="' + (cfg.limit2 || 50) + '" style="width:90px;padding:5px 8px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgList + ';color:' + c.text + ';" />' +
+            '<span>張卡片，選取方式：</span>' +
+            '<select id="fd-order2" style="flex:1;min-width:140px;padding:5px 8px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgList + ';color:' + c.text + ';">' +
+              orderOptions(cfg.order2 || 'random') +
             '</select>' +
           '</div>' +
         '</fieldset>' +
         '<fieldset style="border:1px solid ' + c.border + ';border-radius:6px;padding:12px 14px;margin:0 0 12px;">' +
           '<legend style="font-size:12px;font-weight:600;padding:0 6px;">選項</legend>' +
-          '<label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:6px 0;cursor:pointer;"><input type="checkbox" id="fd-resched" checked style="accent-color:' + c.accent + ';" /><span>依在此牌組做出的回答重新排程卡片</span></label>' +
-          '<label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:6px 0;cursor:pointer;"><input type="checkbox" id="fd-second" style="accent-color:' + c.accent + ';" /><span>啟用次要篩選器</span></label>' +
+          '<label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:6px 0;cursor:pointer;"><input type="checkbox" id="fd-resched" ' + (cfg.reschedule !== false ? 'checked' : '') + ' style="accent-color:' + c.accent + ';" /><span>依在此牌組做出的回答重新排程卡片（取消勾選則僅預覽，歸還時保留原排程）</span></label>' +
+          '<label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:6px 0;cursor:pointer;"><input type="checkbox" id="fd-second" ' + (cfg.enableSecond ? 'checked' : '') + ' style="accent-color:' + c.accent + ';" /><span>啟用次要篩選器 (Filter 2)</span></label>' +
           '<label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:6px 0;cursor:pointer;"><input type="checkbox" id="fd-empty" style="accent-color:' + c.accent + ';" /><span>空白時仍建立/更新此牌組</span></label>' +
         '</fieldset>' +
         '<div id="fd-err" style="display:none;margin-bottom:8px;padding:7px 10px;border-radius:6px;background:rgba(239,68,68,0.14);border:1px solid rgba(239,68,68,0.4);color:#f87171;font-size:12px;"></div>' +
+        '<div id="fd-ok-msg" style="display:none;margin-bottom:8px;padding:7px 10px;border-radius:6px;background:rgba(16,185,129,0.14);border:1px solid rgba(16,185,129,0.4);color:#34d399;font-size:12px;"></div>' +
       '</div>' +
       '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;flex-shrink:0;">' +
-        '<button type="button" id="fd-build" style="min-width:80px;padding:6px 14px;font-size:13px;border-radius:5px;border:1.5px solid ' + c.accent + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">建立</button>' +
+        '<button type="button" id="fd-build" style="min-width:86px;padding:6px 16px;font-size:13px;font-weight:600;border-radius:5px;border:none;background:' + c.accent + ';color:#fff;cursor:pointer;">' + (isEditing ? '重建牌組' : '建立篩選牌組') + '</button>' +
         '<button type="button" id="fd-cancel" style="min-width:80px;padding:6px 14px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">取消</button>' +
-        '<button type="button" id="fd-help" style="min-width:80px;padding:6px 14px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">說明</button>' +
       '</div>';
 
+    var errEl = shell.body.querySelector('#fd-err');
+    var okEl = shell.body.querySelector('#fd-ok-msg');
+    function showErr(msg) {
+      if (okEl) okEl.style.display = 'none';
+      if (errEl) { errEl.textContent = msg; errEl.style.display = 'block'; }
+    }
+    function showOk(msg) {
+      if (errEl) errEl.style.display = 'none';
+      if (okEl) { okEl.textContent = msg; okEl.style.display = 'block'; }
+    }
+
+    var secondChk = shell.body.querySelector('#fd-second');
+    var secondBox = shell.body.querySelector('#fd-second-box');
+    if (secondChk && secondBox) {
+      secondChk.onchange = function () {
+        secondBox.style.display = secondChk.checked ? 'block' : 'none';
+      };
+    }
+
+    // Wire Rebuild / Empty / Delete for existing filtered decks
+    shell.body.querySelectorAll('[data-fd-rebuild]').forEach(function (b) {
+      b.onclick = async function () {
+        var did = Number(b.getAttribute('data-fd-rebuild'));
+        var res = await rebuildFilteredDeckById(did);
+        showOk('已重建篩選牌組，納入 ' + res.count + ' 張卡片（歸還 ' + (res.returned || 0) + ' 張）。');
+        setTimeout(function () { window.location.reload(); }, 600);
+      };
+    });
+    shell.body.querySelectorAll('[data-fd-empty]').forEach(function (b) {
+      b.onclick = async function () {
+        var did = Number(b.getAttribute('data-fd-empty'));
+        var n = await emptyFilteredDeckById(did);
+        showOk('已將 ' + n + ' 張借用卡片歸還至原牌組。');
+        setTimeout(function () { window.location.reload(); }, 600);
+      };
+    });
+    shell.body.querySelectorAll('[data-fd-del]').forEach(function (b) {
+      b.onclick = async function () {
+        var did = Number(b.getAttribute('data-fd-del'));
+        var n = await emptyFilteredDeckById(did);
+        await db.decks.delete(did);
+        showOk('已歸還 ' + n + ' 張卡片並刪除篩選牌組。');
+        setTimeout(function () { window.location.reload(); }, 600);
+      };
+    });
+
     shell.body.querySelector('#fd-cancel').onclick = function () { shell.overlay.remove(); };
-    shell.body.querySelector('#fd-help').onclick = function () { window.open('https://docs.ankiweb.net/filtered-decks.html', '_blank', 'noopener'); };
     shell.body.querySelector('#fd-build').onclick = async function () {
       var name = (shell.body.querySelector('#fd-name').value || defaultName).trim();
       var qStr = (shell.body.querySelector('#fd-query').value || '').trim();
       var limit = Math.max(1, Number(shell.body.querySelector('#fd-limit').value) || 100);
       var order = shell.body.querySelector('#fd-order').value;
+      var enableSecond = shell.body.querySelector('#fd-second').checked;
+      var qStr2 = enableSecond ? (shell.body.querySelector('#fd-query2').value || '').trim() : '';
+      var limit2 = Math.max(1, Number(shell.body.querySelector('#fd-limit2').value) || 50);
+      var order2 = shell.body.querySelector('#fd-order2').value;
+      var reschedule = shell.body.querySelector('#fd-resched').checked;
       var allowEmpty = shell.body.querySelector('#fd-empty').checked;
-      var errEl = shell.body.querySelector('#fd-err');
-      if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+      if (errEl) errEl.style.display = 'none';
 
       if (window.__ANKI_VALIDATE_SEARCH__) {
         var check = window.__ANKI_VALIDATE_SEARCH__(qStr);
         if (!check.valid) {
-          if (errEl) {
-            errEl.textContent = '⚠ ' + (check.error || '搜尋語法無效，請檢查括號或運算子。');
-            errEl.style.display = 'block';
-          }
+          showErr('⚠ 主要篩選器語法無效：' + (check.error || '請檢查括號或運算子。'));
           return;
+        }
+        if (enableSecond && qStr2) {
+          var check2 = window.__ANKI_VALIDATE_SEARCH__(qStr2);
+          if (!check2.valid) {
+            showErr('⚠ 次要篩選器語法無效：' + (check2.error || '請檢查括號或運算子。'));
+            return;
+          }
         }
       }
 
-      var allDecks = await db.decks.toArray();
-      var allModels = await db.models.toArray();
-      var allNotes = await db.notes.toArray();
-      var allCards = await db.cards.toArray();
-      var deckMap = new Map(allDecks.map(function (d) { return [d.id, String(d.name || '')]; }));
-      var modelMap = new Map(allModels.map(function (mo) { return [mo.id, mo]; }));
-      var noteMap = new Map(allNotes.map(function (n) { return [n.id, n]; }));
+      var data = {
+        decks: await db.decks.toArray(),
+        models: await db.models.toArray(),
+        notes: await db.notes.toArray(),
+        cards: await db.cards.toArray()
+      };
+      var plan = buildFilteredDeckPlan(data, {
+        deckId: isEditing ? editDeck.id : Date.now(),
+        name: name,
+        query1: qStr,
+        limit1: limit,
+        order1: order,
+        enableSecond: enableSecond,
+        query2: qStr2,
+        limit2: limit2,
+        order2: order2,
+        reschedule: reschedule
+      }, window.__ANKI_EVAL_SEARCH__);
 
-      var matched = window.__ANKI_EVAL_SEARCH__ ? allCards.filter(function (cd) {
-        var nt = noteMap.get(cd.nid);
-        return window.__ANKI_EVAL_SEARCH__(qStr, {
-          card: cd,
-          note: nt,
-          model: nt ? modelMap.get(nt.mid) : null,
-          deckName: deckMap.get(cd.did) || ''
-        });
-      }) : allCards;
-
-      if (matched.length === 0 && !allowEmpty) {
-        window.alert('找不到符合搜尋條件「' + qStr + '」的卡片。');
+      if (plan.borrowedCards.length === 0 && !allowEmpty) {
+        showErr('找不到符合條件的可借用卡片（已暫停、已擱置或已被其他篩選牌組借用的卡片會自動略過）。');
         return;
       }
 
-      if (order === 'random') {
-        for (var i = matched.length - 1; i > 0; i--) {
-          var j = Math.floor(Math.random() * (i + 1));
-          var tmp = matched[i]; matched[i] = matched[j]; matched[j] = tmp;
-        }
-      } else if (order === 'added') {
-        matched.sort(function (a, b) { return b.id - a.id; });
-      } else if (order === 'lapses') {
-        matched.sort(function (a, b) { return (b.lapses || 0) - (a.lapses || 0); });
-      } else {
-        matched.sort(function (a, b) { return (a.due || 0) - (b.due || 0); });
-      }
-
-      var picked = matched.slice(0, limit);
-      var newDeckId = Date.now();
-      var newDeck = { id: newDeckId, name: name, description: '篩選牌組：' + qStr, createdAt: Math.floor(Date.now() / 1000) };
-      var nowTs = Math.floor(Date.now() / 1000);
-      var clonedCards = picked.map(function (cd, idx) {
-        return Object.assign({}, cd, { id: newDeckId + idx + 1, did: newDeckId, mod: nowTs });
-      });
-
       await db.transaction('rw', [db.decks, db.cards], async function () {
-        await db.decks.put(newDeck);
-        if (clonedCards.length > 0) await db.cards.bulkPut(clonedCards);
+        await db.decks.put(plan.deck);
+        if (plan.returnedCards.length > 0) await db.cards.bulkPut(plan.returnedCards);
+        if (plan.borrowedCards.length > 0) await db.cards.bulkPut(plan.borrowedCards);
       });
 
-      shell.overlay.remove();
-      window.alert('已建立篩選牌組「' + name + '」（共納入 ' + clonedCards.length + ' 張卡片）。');
-      window.location.reload();
+      showOk('已' + (isEditing ? '重建' : '建立') + '篩選牌組「' + name + '」（借用 ' + plan.borrowedCards.length + ' 張原卡，不產生重複卡）。');
+      setTimeout(function () {
+        shell.overlay.remove();
+        window.location.reload();
+      }, 650);
+    };
+  }
+
+  // =========================================================================
+  // 6. 空白卡片清理工具 (Anki Desktop Tools -> Empty Cards)
+  // =========================================================================
+  async function openEmptyCardsDialog() {
+    var shell = makeModalShell('anki-empty-cards-dlg', '清理空白卡片 (Empty Cards)', 620);
+    var c = shell.c;
+    var db = window.__ANKI_DB__;
+    if (!db) { shell.overlay.remove(); return; }
+
+    var data = {
+      cards: await db.cards.toArray(),
+      notes: await db.notes.toArray(),
+      models: await db.models.toArray()
+    };
+    var emptyList = findEmptyCards(data);
+
+    if (emptyList.length === 0) {
+      shell.body.innerHTML =
+        '<div style="padding:26px 14px;text-align:center;font-size:13px;color:' + c.text + ';">' +
+          '<div style="font-size:26px;margin-bottom:8px;">✓</div>' +
+          '<div style="font-weight:600;margin-bottom:4px;">沒有發現空白卡片</div>' +
+          '<div style="font-size:12px;color:' + c.muted + ';">所有卡片皆對應有效的筆記內容與克漏字標記。</div>' +
+        '</div>' +
+        '<div style="display:flex;justify-content:flex-end;margin-top:8px;">' +
+          '<button type="button" id="ec-close" style="padding:6px 16px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">關閉</button>' +
+        '</div>';
+      shell.body.querySelector('#ec-close').onclick = function () { shell.overlay.remove(); };
+      return;
+    }
+
+    var rowsHtml = emptyList.map(function (item) {
+      var fld0 = item.note && Array.isArray(item.note.flds) ? String(item.note.flds[0] || '').replace(/<[^>]+>/g, '').slice(0, 56) : '(無筆記內容)';
+      return '<div style="padding:7px 10px;border-bottom:1px solid ' + c.border + ';display:flex;justify-content:space-between;gap:10px;font-size:12px;">' +
+        '<div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><strong>Card #' + item.card.id + '</strong> · ' + esc(fld0) + '</div>' +
+        '<span style="color:#f59e0b;flex-shrink:0;">' + esc(item.reason) + '</span>' +
+      '</div>';
+    }).join('');
+
+    shell.body.innerHTML =
+      '<div style="font-size:13px;margin-bottom:10px;">共偵測到 <strong>' + emptyList.length + '</strong> 張空白或失效卡片（例如移除克漏字編號或清空欄位後遺留的卡片）：</div>' +
+      '<div style="flex:1;min-height:140px;max-height:46vh;overflow-y:auto;background:' + c.bgList + ';border:1px solid ' + c.border + ';border-radius:6px;margin-bottom:12px;">' + rowsHtml + '</div>' +
+      '<label style="display:flex;align-items:center;gap:8px;font-size:12px;margin-bottom:10px;cursor:pointer;"><input type="checkbox" id="ec-keep-notes" checked style="accent-color:' + c.accent + ';" /><span>保留原筆記（僅刪除空白卡片，除非筆記已無任何有效卡片）</span></label>' +
+      '<div id="ec-status" style="font-size:12px;color:' + c.muted + ';min-height:18px;margin-bottom:8px;"></div>' +
+      '<div style="display:flex;justify-content:flex-end;gap:8px;">' +
+        '<button type="button" id="ec-cancel" style="padding:6px 14px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">取消</button>' +
+        '<button type="button" id="ec-del" style="padding:6px 16px;font-size:13px;font-weight:600;border-radius:5px;border:none;background:#dc2626;color:#fff;cursor:pointer;">刪除 ' + emptyList.length + ' 張空白卡片</button>' +
+      '</div>';
+
+    shell.body.querySelector('#ec-cancel').onclick = function () { shell.overlay.remove(); };
+    shell.body.querySelector('#ec-del').onclick = async function () {
+      var keepNotes = shell.body.querySelector('#ec-keep-notes').checked;
+      var delCardIds = emptyList.map(function (x) { return x.card.id; });
+      var delSet = new Set(delCardIds);
+      var emptyNoteIds = [];
+      if (!keepNotes) {
+        var affectedNids = Array.from(new Set(emptyList.map(function (x) { return x.card.nid; })));
+        var remainingCards = data.cards.filter(function (cd) { return !delSet.has(cd.id); });
+        var remainingNids = new Set(remainingCards.map(function (cd) { return cd.nid; }));
+        emptyNoteIds = affectedNids.filter(function (nid) { return !remainingNids.has(nid); });
+      }
+      await db.transaction('rw', [db.cards, db.notes], async function () {
+        await db.cards.bulkDelete(delCardIds);
+        if (emptyNoteIds.length > 0) await db.notes.bulkDelete(emptyNoteIds);
+      });
+      var stEl = shell.body.querySelector('#ec-status');
+      if (stEl) {
+        stEl.style.color = '#34d399';
+        stEl.textContent = '✓ 已清除 ' + delCardIds.length + ' 張空白卡片' + (emptyNoteIds.length ? ('（含 ' + emptyNoteIds.length + ' 則空筆記）') : '') + '。';
+      }
+      setTimeout(function () {
+        shell.overlay.remove();
+        window.location.reload();
+      }, 650);
     };
   }
 
   window.__ANKI_OPEN_STUDY_DECK__ = openStudyDeckDialog;
   window.__ANKI_OPEN_FILTERED_DECK__ = openFilteredDeckDialog;
+  window.__ANKI_EMPTY_FILTERED_DECK__ = emptyFilteredDeckById;
+  window.__ANKI_REBUILD_FILTERED_DECK__ = rebuildFilteredDeckById;
+  window.__ANKI_OPEN_EMPTY_CARDS__ = openEmptyCardsDialog;
+  window.__ANKI_FIND_EMPTY_CARDS__ = findEmptyCards;
+  window.__ANKI_TOOLS_ENGINE__ = {
+    buildFilteredDeckPlan: buildFilteredDeckPlan,
+    emptyFilteredDeckCards: emptyFilteredDeckCards,
+    findEmptyCards: findEmptyCards
+  };
 
   // Global '/' (Study Deck) and 'F' (Create Filtered Deck) shortcuts when not typing
   window.addEventListener('keydown', function (e) {

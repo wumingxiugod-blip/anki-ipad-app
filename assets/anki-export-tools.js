@@ -2,7 +2,7 @@
   'use strict';
 
   // =========================================================================
-  // PURE ANKI PLAIN-TEXT NOTES EXPORTER (Official #separator:tab / #html:true)
+  // PURE ANKI PLAIN-TEXT NOTES & CARDS EXPORTERS (Official #headers + CSV Cards)
   // (Testable in Node.js)
   // =========================================================================
   function escapeTsvCell(val, sep) {
@@ -16,6 +16,7 @@
   function exportNotesToPlainText(data, options) {
     var opts = Object.assign({
       deckId: 'all',
+      noteIds: null,
       includeHtml: true,
       includeDeck: true,
       includeNotetype: true,
@@ -30,10 +31,12 @@
 
     var deckById = new Map(decks.map(function (d) { return [d.id, d]; }));
     var modelById = new Map(models.map(function (m) { return [m.id, m]; }));
+    var selectedNoteSet = Array.isArray(opts.noteIds) && opts.noteIds.length > 0
+      ? new Set(opts.noteIds.map(Number))
+      : null;
 
-    // Determine target deck IDs (including subdecks)
     var allowedDeckIds = null;
-    if (opts.deckId !== 'all' && opts.deckId != null) {
+    if (!selectedNoteSet && opts.deckId !== 'all' && opts.deckId != null) {
       var target = deckById.get(Number(opts.deckId));
       allowedDeckIds = new Set();
       if (target) {
@@ -46,17 +49,18 @@
       }
     }
 
-    // Map each note to its primary deck via its cards
     var noteDeckMap = new Map();
     cards.forEach(function (c) {
-      if (allowedDeckIds && !allowedDeckIds.has(c.did)) return;
+      var realDid = c.odid != null ? c.odid : c.did;
+      if (allowedDeckIds && !allowedDeckIds.has(realDid) && !allowedDeckIds.has(c.did)) return;
       if (!noteDeckMap.has(c.nid)) {
-        var dk = deckById.get(c.did);
+        var dk = deckById.get(realDid) || deckById.get(c.did);
         noteDeckMap.set(c.nid, dk ? dk.name : '預設牌組');
       }
     });
 
     var filteredNotes = notes.filter(function (n) {
+      if (selectedNoteSet) return selectedNoteSet.has(Number(n.id));
       if (!allowedDeckIds) return true;
       return noteDeckMap.has(n.id);
     });
@@ -118,13 +122,83 @@
     };
   }
 
+  function exportCardsToCsv(data, options) {
+    var opts = Object.assign({ deckId: 'all', cardIds: null, includeHtml: false }, options || {});
+    var decks = Array.isArray(data && data.decks) ? data.decks : [];
+    var models = Array.isArray(data && data.models) ? data.models : [];
+    var notes = Array.isArray(data && data.notes) ? data.notes : [];
+    var cards = Array.isArray(data && data.cards) ? data.cards : [];
+
+    var deckById = new Map(decks.map(function (d) { return [d.id, d]; }));
+    var modelById = new Map(models.map(function (m) { return [m.id, m]; }));
+    var noteById = new Map(notes.map(function (n) { return [n.id, n]; }));
+    var selectedCardSet = Array.isArray(opts.cardIds) && opts.cardIds.length > 0
+      ? new Set(opts.cardIds.map(Number))
+      : null;
+
+    var allowedDeckIds = null;
+    if (!selectedCardSet && opts.deckId !== 'all' && opts.deckId != null) {
+      var target = deckById.get(Number(opts.deckId));
+      allowedDeckIds = new Set();
+      if (target) {
+        allowedDeckIds.add(target.id);
+        decks.forEach(function (d) {
+          if (d.name && target.name && d.name.startsWith(target.name + '::')) allowedDeckIds.add(d.id);
+        });
+      }
+    }
+
+    var filtered = cards.filter(function (c) {
+      if (selectedCardSet) return selectedCardSet.has(Number(c.id));
+      if (!allowedDeckIds) return true;
+      var realDid = c.odid != null ? c.odid : c.did;
+      return allowedDeckIds.has(realDid) || allowedDeckIds.has(c.did);
+    });
+
+    var header = ['card_id', 'note_id', 'deck', 'notetype', 'card_ord', 'front', 'back', 'tags', 'queue', 'ivl_days', 'reps', 'lapses', 'ease_pct', 'flags'].join(',');
+    var rows = filtered.map(function (c) {
+      var nt = noteById.get(c.nid) || { flds: [], tags: [] };
+      var dk = deckById.get(c.odid != null ? c.odid : c.did) || deckById.get(c.did);
+      var mo = modelById.get(nt.mid);
+      var clean = function (s) {
+        var raw = String(s || '');
+        return opts.includeHtml ? raw : raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      };
+      var flds = Array.isArray(nt.flds) ? nt.flds : [];
+      return [
+        c.id,
+        c.nid,
+        escapeTsvCell(dk ? dk.name : '', ','),
+        escapeTsvCell(mo ? mo.name : '', ','),
+        (Number(c.ord || 0) + 1),
+        escapeTsvCell(clean(flds[0]), ','),
+        escapeTsvCell(clean(flds[1]), ','),
+        escapeTsvCell(Array.isArray(nt.tags) ? nt.tags.join(' ') : '', ','),
+        c.queue,
+        Number(c.ivl || 0),
+        Number(c.reps || 0),
+        Number(c.lapses || 0),
+        Math.round((Number(c.factor || 2500)) / 10),
+        Number(c.flags || 0)
+      ].join(',');
+    });
+
+    return {
+      text: header + '\n' + rows.join('\n') + (rows.length ? '\n' : ''),
+      cardCount: filtered.length
+    };
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { exportNotesToPlainText: exportNotesToPlainText };
+    module.exports = {
+      exportNotesToPlainText: exportNotesToPlainText,
+      exportCardsToCsv: exportCardsToCsv
+    };
     return;
   }
 
   // =========================================================================
-  // BROWSER MULTI-FORMAT EXPORT MODAL (.apkg / .colpkg / .txt / .json)
+  // BROWSER MULTI-FORMAT EXPORT & DESKTOP .COLPKG LOSSLESS EXCHANGE MODAL
   // =========================================================================
   function esc(s) {
     return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -146,13 +220,17 @@
     };
   }
 
-  async function openExportToolsModal() {
+  async function openExportToolsModal(initialOpts) {
     var old = document.getElementById('anki-export-tools-dlg');
     if (old) old.remove();
     var db = window.__ANKI_DB__;
     if (!db) return;
 
-    var decks = await db.decks.toArray();
+    var opts = initialOpts || {};
+    var selectedNoteIds = Array.isArray(opts.noteIds) && opts.noteIds.length ? opts.noteIds : null;
+    var selectedCardIds = Array.isArray(opts.cardIds) && opts.cardIds.length ? opts.cardIds : null;
+
+    var decks = (await db.decks.toArray()).filter(function (d) { return !d.isFiltered; });
     decks.sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hant'); });
     var c = theme();
 
@@ -162,27 +240,29 @@
     ov.onclick = function (e) { if (e.target === ov) ov.remove(); };
 
     var win = document.createElement('div');
-    win.style.cssText = 'width:100%;max-width:540px;max-height:88vh;background:' + c.bgWin + ';color:' + c.text + ';border:1px solid ' + c.border + ';border-radius:8px;box-shadow:0 18px 48px rgba(0,0,0,0.45);display:flex;flex-direction:column;overflow:hidden;';
+    win.style.cssText = 'width:100%;max-width:560px;max-height:88vh;background:' + c.bgWin + ';color:' + c.text + ';border:1px solid ' + c.border + ';border-radius:8px;box-shadow:0 18px 48px rgba(0,0,0,0.45);display:flex;flex-direction:column;overflow:hidden;';
 
     var inp = 'width:100%;padding:6px 9px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgInput + ';color:' + c.text + ';';
 
     win.innerHTML =
       '<div style="padding:10px 14px;background:' + c.bgTitle + ';border-bottom:1px solid ' + c.border + ';display:flex;align-items:center;justify-content:space-between;">' +
-        '<span style="font-size:13px;font-weight:600;">📤 匯出牌組與集合（.colpkg / .apkg / 純文字 .txt）</span>' +
+        '<span style="font-size:13px;font-weight:600;">📤 匯出與桌面版 Anki 無損交換 (.colpkg / .apkg / .csv / .txt)</span>' +
         '<button type="button" id="ex-x" style="border:none;background:transparent;color:' + c.muted + ';font-size:15px;cursor:pointer;padding:2px 6px;">✕</button>' +
       '</div>' +
       '<div style="padding:14px 16px;overflow-y:auto;flex:1;min-height:0;font-size:13px;display:flex;flex-direction:column;gap:12px;">' +
+        (selectedNoteIds ? '<div style="padding:8px 10px;border-radius:6px;background:rgba(47,101,214,0.14);border:1px solid rgba(47,101,214,0.4);font-size:12px;">已鎖定瀏覽器選取範圍：<strong>' + selectedNoteIds.length + ' 則筆記（' + (selectedCardIds ? selectedCardIds.length : selectedNoteIds.length) + ' 張卡片）</strong></div>' : '') +
         '<div style="background:' + c.bgPanel + ';border:1px solid ' + c.border + ';border-radius:6px;padding:12px 14px;display:flex;flex-direction:column;gap:10px;">' +
           '<div>' +
             '<label for="ex-fmt" style="display:block;font-size:12px;color:' + c.muted + ';margin-bottom:4px;">匯出格式</label>' +
             '<select id="ex-fmt" style="' + inp + '">' +
-              '<option value="colpkg">Anki 集合封存檔 (*.colpkg) — 含全部牌組、排程與媒體</option>' +
-              '<option value="apkg">Anki 牌組套件 (*.apkg) — 可匯入桌面版 Anki</option>' +
-              '<option value="txt">純文字筆記 (*.txt / TSV) — 含官方 #separator:tab / #html 標頭</option>' +
-              '<option value="json">本機完整備份 (*.json) — 含 FSRS 權重與狀態</option>' +
+              '<option value="colpkg">Anki 集合封存檔 (*.colpkg) — 桌面版 Anki 25.x 無損交換（含 due 日數換算、dconf 與 revlog）</option>' +
+              '<option value="apkg">Anki 牌組套件 (*.apkg) — 單一／全部牌組</option>' +
+              '<option value="txt"' + (selectedNoteIds ? ' selected' : '') + '>純文字筆記 (*.txt / TSV) — 含官方 #separator:tab / #html 標頭</option>' +
+              '<option value="csv_cards">卡片明細試算表 (*.csv) — 含每張卡之排程間隔、複習次數與旗標</option>' +
+              '<option value="json">本機完整備份 (*.json) — 含 FSRS 權重、狀態、選項與內嵌媒體</option>' +
             '</select>' +
           '</div>' +
-          '<div id="ex-deck-row">' +
+          '<div id="ex-deck-row" style="' + (selectedNoteIds ? 'display:none;' : '') + '">' +
             '<label for="ex-deck" style="display:block;font-size:12px;color:' + c.muted + ';margin-bottom:4px;">包含牌組</label>' +
             '<select id="ex-deck" style="' + inp + '">' +
               '<option value="all">所有牌組</option>' +
@@ -190,7 +270,7 @@
             '</select>' +
           '</div>' +
           '<div id="ex-opts-apkg" style="display:flex;flex-direction:column;gap:6px;font-size:12px;">' +
-            '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="ex-sched" checked style="accent-color:' + c.accent + ';" /><span>包含排程資訊與複習紀錄</span></label>' +
+            '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="ex-sched" checked style="accent-color:' + c.accent + ';" /><span>包含排程資訊、牌組選項 (dconf) 與複習紀錄 (revlog)</span></label>' +
             '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="ex-media" checked style="accent-color:' + c.accent + ';" /><span>包含圖片與音訊媒體檔</span></label>' +
           '</div>' +
           '<div id="ex-opts-txt" style="display:none;flex-direction:column;gap:6px;font-size:12px;">' +
@@ -199,7 +279,14 @@
             '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="ex-deck-col" checked style="accent-color:' + c.accent + ';" /><span>包含牌組與筆記類型欄位</span></label>' +
           '</div>' +
         '</div>' +
-        '<div id="ex-status" style="padding:9px 12px;border-radius:6px;background:' + c.bgPanel + ';border:1px solid ' + c.border + ';font-size:12px;color:' + c.muted + ';">說明：.colpkg 與 .apkg 採標準 Anki SQLite (collection.anki2) 格式；FSRS 專屬個人權重與 S/D 記憶狀態請另以 JSON 備份保存。</div>' +
+        '<div style="background:' + c.bgPanel + ';border:1px solid ' + c.border + ';border-radius:6px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;">' +
+          '<div style="font-size:12px;font-weight:600;">🔁 桌面版 Anki 無損雙向交換（.colpkg / .apkg 合併匯入）</div>' +
+          '<div style="font-size:11px;color:' + c.muted + ';line-height:1.5;">從桌面版 Anki 匯出 <code>.colpkg</code> 或 <code>.apkg</code>（支援 <code>anki21b</code> zstd 壓縮）後直接在此合併：系統會依 <code>guid</code> 去重、自動轉換桌面 <code>due</code> 日數與 <code>dconf</code> 牌組選項，並從 <code>revlog</code> 回放還原 FSRS 記憶狀態（匯入前自動建立本機備份）。</div>' +
+          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+            '<label style="padding:6px 12px;font-size:12px;border-radius:5px;border:1px solid ' + c.accent + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;display:inline-flex;align-items:center;">📥 選擇桌面版 .colpkg / .apkg 合併匯入<input type="file" id="ex-desktop-import" accept=".apkg,.colpkg" style="display:none;" /></label>' +
+          '</div>' +
+        '</div>' +
+        '<div id="ex-status" style="padding:9px 12px;border-radius:6px;background:' + c.bgPanel + ';border:1px solid ' + c.border + ';font-size:12px;color:' + c.muted + ';">說明：匯出 .colpkg / .apkg 時已自動將篩選牌組卡片歸屬回原牌組（零重複卡），並將複習卡 due 轉為桌面版標準日數。</div>' +
       '</div>' +
       '<div style="padding:10px 16px;background:' + c.bgTitle + ';border-top:1px solid ' + c.border + ';display:flex;justify-content:flex-end;gap:8px;">' +
         '<button type="button" id="ex-cancel" style="padding:6px 14px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">取消</button>' +
@@ -217,7 +304,7 @@
 
     function syncUi() {
       var fmt = fmtSel.value;
-      deckRow.style.display = (fmt === 'colpkg' || fmt === 'json') ? 'none' : 'block';
+      deckRow.style.display = (selectedNoteIds || fmt === 'colpkg' || fmt === 'json') ? 'none' : 'block';
       apkgOpts.style.display = (fmt === 'apkg' || fmt === 'colpkg') ? 'flex' : 'none';
       txtOpts.style.display = fmt === 'txt' ? 'flex' : 'none';
     }
@@ -226,29 +313,71 @@
 
     win.querySelector('#ex-x').onclick = function () { ov.remove(); };
     win.querySelector('#ex-cancel').onclick = function () { ov.remove(); };
+
+    win.querySelector('#ex-desktop-import').onchange = async function (ev) {
+      var f = ev.target.files && ev.target.files[0];
+      if (!f) return;
+      try {
+        if (typeof window.__ANKI_CREATE_AUTO_BACKUP__ === 'function') {
+          statusEl.textContent = '匯入前建立本機安全快照...';
+          await window.__ANKI_CREATE_AUTO_BACKUP__('桌面 .colpkg/.apkg 合併匯入前快照');
+        }
+        if (typeof window.__ANKI_IMPORT_APKG__ === 'function') {
+          statusEl.style.color = c.text;
+          var res = await window.__ANKI_IMPORT_APKG__(f, function (p) {
+            statusEl.textContent = (p && p.stage ? p.stage : '匯入中...') + (p && p.percent != null ? ' (' + p.percent + '%)' : '');
+          });
+          statusEl.style.color = '#10b981';
+          statusEl.textContent = '✅ 桌面合併匯入完成！新增/更新卡片並已同步還原 FSRS 狀態，即將重新整理畫面...';
+          setTimeout(function () { window.location.reload(); }, 900);
+          return res;
+        }
+        throw new Error('APKG 匯入引擎尚未就緒，請從主選單「檔案 → 匯入」操作。');
+      } catch (err) {
+        statusEl.style.color = '#ef4444';
+        statusEl.textContent = '❌ 合併匯入失敗：' + (err && err.message ? err.message : String(err));
+      }
+    };
+
     win.querySelector('#ex-go').onclick = async function () {
       var fmt = fmtSel.value;
       var deckVal = win.querySelector('#ex-deck').value;
       try {
         if (fmt === 'json') {
           if (typeof window.__ANKI_EXPORT_FULL_BACKUP__ === 'function') {
-            var snap = await window.__ANKI_EXPORT_FULL_BACKUP__();
+            var snap = await window.__ANKI_EXPORT_FULL_BACKUP__({ includeMedia: true });
             statusEl.style.color = '#10b981';
-            statusEl.textContent = '✅ 已匯出 JSON 完整備份（' + snap.decks.length + ' 牌組、' + snap.cards.length + ' 卡片）。';
+            statusEl.textContent = '✅ 已匯出 JSON 完整備份（' + snap.decks.length + ' 牌組、' + snap.cards.length + ' 卡片、' + (snap.media ? snap.media.length : 0) + ' 媒體檔）。';
           }
           return;
         }
-        if (fmt === 'txt') {
+        if (fmt === 'txt' || fmt === 'csv_cards') {
           statusEl.style.color = c.text;
-          statusEl.textContent = '正在產生標準 Anki 純文字筆記檔 (.txt)...';
           var data = {
             decks: await db.decks.toArray(),
             models: await db.models.toArray(),
             notes: await db.notes.toArray(),
             cards: await db.cards.toArray()
           };
+          if (fmt === 'csv_cards') {
+            var cRes = exportCardsToCsv(data, {
+              deckId: deckVal === 'all' ? 'all' : Number(deckVal),
+              cardIds: selectedCardIds,
+              includeHtml: false
+            });
+            var cBlob = new Blob(['\uFEFF' + cRes.text], { type: 'text/csv;charset=utf-8' });
+            var ca = document.createElement('a');
+            ca.href = URL.createObjectURL(cBlob);
+            ca.download = 'Anki_Cards_' + new Date().toISOString().slice(0, 10) + '.csv';
+            ca.click();
+            setTimeout(function () { URL.revokeObjectURL(ca.href); }, 5000);
+            statusEl.style.color = '#10b981';
+            statusEl.textContent = '✅ 已匯出 ' + cRes.cardCount + ' 張卡片明細 (.csv)。';
+            return;
+          }
           var res = exportNotesToPlainText(data, {
             deckId: deckVal === 'all' ? 'all' : Number(deckVal),
+            noteIds: selectedNoteIds,
             includeHtml: win.querySelector('#ex-html').checked,
             includeTags: win.querySelector('#ex-tags').checked,
             includeDeck: win.querySelector('#ex-deck-col').checked,
@@ -289,4 +418,5 @@
 
   window.__ANKI_OPEN_EXPORT_TOOLS__ = openExportToolsModal;
   window.__ANKI_EXPORT_PLAIN_TEXT__ = exportNotesToPlainText;
+  window.__ANKI_EXPORT_CARDS_CSV__ = exportCardsToCsv;
 })();

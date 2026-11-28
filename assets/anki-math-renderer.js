@@ -12,9 +12,29 @@
       .replace(/<br\s*\/?>/gi, '\n');
   }
 
+  // Handle Anki Cloze spans inside MathJax/LaTeX expressions cleanly:
+  // e.g. \( E = <span class="cloze">[...]</span> \) -> \( E = \textcolor{#3b82f6}{\text{[...]}} \)
+  // and on answer side: \( E = <span class="cloze">mc^2</span> \) -> \( E = \textcolor{#3b82f6}{mc^2} \)
+  function preprocessClozeInMath(expr) {
+    return String(expr || '').replace(
+      /<span\b[^>]*class=["'][^"']*cloze[^"']*["'][^>]*>([\s\S]*?)<\/span>/gi,
+      function (_m, inner) {
+        var stripped = decodeBasicEntities(String(inner || '').replace(/<[^>]+>/g, '')).trim();
+        if (!stripped) return '\\textcolor{#3b82f6}{\\text{[...]}}';
+        // If it looks like a cloze placeholder [...] or [hint], wrap in \text{}
+        if (/^\[.*\]$/.test(stripped)) {
+          var safeTxt = stripped.replace(/([\\{}$&#^_%~])/g, '\\$1');
+          return '\\textcolor{#3b82f6}{\\text{' + safeTxt + '}}';
+        }
+        // Otherwise preserve LaTeX expression inside colored highlight
+        return '\\textcolor{#3b82f6}{' + stripped + '}';
+      }
+    );
+  }
+
   function renderExpr(expr, displayMode, katexLib) {
     var k = katexLib || (typeof window !== 'undefined' && window.katex);
-    var cleaned = decodeBasicEntities(expr).trim();
+    var cleaned = decodeBasicEntities(preprocessClozeInMath(expr)).trim();
     if (!cleaned) return '';
     if (k && typeof k.renderToString === 'function') {
       try {
@@ -22,7 +42,14 @@
           displayMode: !!displayMode,
           throwOnError: false,
           strict: 'ignore',
-          trust: false
+          trust: false,
+          macros: {
+            '\\R': '\\mathbb{R}',
+            '\\N': '\\mathbb{N}',
+            '\\Z': '\\mathbb{Z}',
+            '\\Q': '\\mathbb{Q}',
+            '\\C': '\\mathbb{C}'
+          }
         });
       } catch (e) {
         return '<code class="anki-math-fallback">' + cleaned.replace(/</g, '&lt;') + '</code>';
@@ -36,8 +63,8 @@
   function renderMathInHtml(html, katexLib) {
     var input = String(html == null ? '' : html);
     if (!input) return '';
-    // Quick bail-out if no math delimiters exist
-    if (!/(\\\[|\\\(|\[latex\]|\[\$\]|\[\$\$\]|\$\$)/i.test(input)) {
+    // Quick bail-out if no math or chemistry delimiters exist
+    if (!/(\\\[|\\\(|\[latex\]|\[\$\]|\[\$\$\]|\$\$|\\ce\{|\\pu\{)/i.test(input)) {
       return input;
     }
 
@@ -77,6 +104,11 @@
       return hold(renderExpr(expr, false, katexLib));
     });
 
+    // 4. Bare chemistry/units outside math delimiters: \ce{...} and \pu{...}
+    work = work.replace(/\\(ce|pu)\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}/g, function (full) {
+      return hold(renderExpr(full, false, katexLib));
+    });
+
     // Restore protected fragments
     work = work.replace(/\u0000MATHHOLD(\d+)\u0000/g, function (_m, idx) {
       return placeholders[Number(idx)] || '';
@@ -86,7 +118,10 @@
   }
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { renderMathInHtml: renderMathInHtml };
+    module.exports = {
+      renderMathInHtml: renderMathInHtml,
+      preprocessClozeInMath: preprocessClozeInMath
+    };
     return;
   }
 
