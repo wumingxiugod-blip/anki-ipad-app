@@ -18,12 +18,14 @@
     leechThreshold: 8,
     leechAction: 'tag',
     newGatherOrder: 'deck',
+    newSortOrder: 'gather_order',
     newReviewOrder: 'mix',
     reviewSortOrder: 'due',
     fsrsEnabled: true,
     fsrsRetention: 90,
     maxInterval: 36500,
     enableFuzz: true,
+    easyDays: [1, 1, 1, 1, 1, 1, 1],
     startingEase: 2.5,
     intervalModifier: 1.0,
     hardIntervalFactor: 1.2,
@@ -41,8 +43,8 @@
   };
 
   var DEFAULT_PRESETS = {
-    '預設 (FSRS 90%)': Object.assign({}, DEFAULT_DECK_OPTS, { fsrsEnabled: true, fsrsRetention: 90 }),
-    '考前衝刺 (FSRS 94%)': Object.assign({}, DEFAULT_DECK_OPTS, { fsrsEnabled: true, fsrsRetention: 94, newPerDay: 40, revPerDay: 400, reviewsPerDay: 400 }),
+    '預設 (FSRS-6 90%)': Object.assign({}, DEFAULT_DECK_OPTS, { fsrsEnabled: true, fsrsRetention: 90 }),
+    '考前衝刺 (FSRS-6 94%)': Object.assign({}, DEFAULT_DECK_OPTS, { fsrsEnabled: true, fsrsRetention: 94, newPerDay: 40, revPerDay: 400, reviewsPerDay: 400 }),
     '傳統 SM-2 預設': Object.assign({}, DEFAULT_DECK_OPTS, { fsrsEnabled: false, startingEase: 2.5, intervalModifier: 1.0, hardIntervalFactor: 1.2, easyBonus: 1.3 })
   };
 
@@ -122,10 +124,77 @@
     return { cards: [], reschedule: false };
   }
 
+  // Pure helpers for Rich Editor Cloze insertion, Sticky Fields, and Insertion Order (testable in Node.js)
+  function insertNextClozeTag(text, selStart, selEnd, sameNumber) {
+    var str = String(text || '');
+    var s = Math.max(0, Math.min(str.length, Number(selStart) || 0));
+    var e = Math.max(s, Math.min(str.length, Number(selEnd) || s));
+    var maxN = 0;
+    var re = /\{\{c(\d+)::/gi;
+    var m;
+    while ((m = re.exec(str)) !== null) {
+      var n = Number(m[1]);
+      if (n > maxN) maxN = n;
+    }
+    var nextN = sameNumber ? Math.max(1, maxN) : (maxN + 1);
+    var selected = str.slice(s, e);
+    var replacement = '{{c' + nextN + '::' + (selected || '填空') + '}}';
+    return {
+      value: str.slice(0, s) + replacement + str.slice(e),
+      cursorPos: s + replacement.length,
+      clozeNum: nextN
+    };
+  }
+
+  function getNextFieldValuesWithSticky(model, prevValues, stickyMap) {
+    var flds = (model && Array.isArray(model.flds)) ? model.flds : [];
+    var prev = Array.isArray(prevValues) ? prevValues : [];
+    var sm = stickyMap && typeof stickyMap === 'object' ? stickyMap : {};
+    var mid = model && model.id != null ? String(model.id) : 'default';
+    return flds.map(function (f, idx) {
+      var key = mid + ':' + idx;
+      var pinned = sm[key] !== undefined ? Boolean(sm[key]) : Boolean(f && f.sticky);
+      return pinned ? String(prev[idx] || '') : '';
+    });
+  }
+
+  function computeInsertionDue(deckOpts, existingNewCards, fallbackDue, randFn) {
+    var order = deckOpts && deckOpts.insertionOrder === 'random' ? 'random' : 'sequential';
+    if (order === 'random') {
+      var r = typeof randFn === 'function' ? randFn() : Math.random();
+      return Math.max(1, Math.floor(r * 1000000) + 1);
+    }
+    var maxDue = 0;
+    (existingNewCards || []).forEach(function (c) {
+      if (c && c.queue === 0 && Number(c.due || 0) > maxDue && Number(c.due || 0) < 1e9) {
+        maxDue = Number(c.due);
+      }
+    });
+    return maxDue > 0 ? (maxDue + 1) : (Number(fallbackDue) || Date.now());
+  }
+
+  function stripHtmlToPlainText(raw) {
+    return String(raw || '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       DEFAULT_DECK_OPTS: DEFAULT_DECK_OPTS,
-      selectCustomStudyCards: selectCustomStudyCards
+      selectCustomStudyCards: selectCustomStudyCards,
+      insertNextClozeTag: insertNextClozeTag,
+      getNextFieldValuesWithSticky: getNextFieldValuesWithSticky,
+      computeInsertionDue: computeInsertionDue,
+      stripHtmlToPlainText: stripHtmlToPlainText
     };
     return;
   }
@@ -147,6 +216,11 @@
     if (raw && raw.revPerDay != null && raw.reviewsPerDay == null) merged.reviewsPerDay = Number(raw.revPerDay);
     if (raw && raw.buryReviewSiblings != null && raw.buryRevSiblings == null) merged.buryRevSiblings = Boolean(raw.buryReviewSiblings);
     if (raw && raw.buryRevSiblings != null && raw.buryReviewSiblings == null) merged.buryReviewSiblings = Boolean(raw.buryRevSiblings);
+    if (!Array.isArray(merged.easyDays) || merged.easyDays.length !== 7) {
+      merged.easyDays = [1, 1, 1, 1, 1, 1, 1];
+    } else {
+      merged.easyDays = merged.easyDays.map(function (v) { var n = Number(v); return isFinite(n) ? Math.max(0, Math.min(1, n)) : 1; });
+    }
     return merged;
   }
 
@@ -271,6 +345,15 @@
       m.body.querySelectorAll('[data-do-txt]').forEach(function (el) { out[el.getAttribute('data-do-txt')] = el.value.trim(); });
       m.body.querySelectorAll('[data-do-sel]').forEach(function (el) { out[el.getAttribute('data-do-sel')] = el.value; });
       m.body.querySelectorAll('[data-do-chk]').forEach(function (el) { out[el.getAttribute('data-do-chk')] = el.checked; });
+      var edEls = m.body.querySelectorAll('[data-do-ed]');
+      if (edEls.length === 7) {
+        var edArr = [1, 1, 1, 1, 1, 1, 1];
+        edEls.forEach(function (el) {
+          var idx = Number(el.getAttribute('data-do-ed'));
+          if (idx >= 0 && idx < 7) edArr[idx] = Number(el.value);
+        });
+        out.easyDays = edArr;
+      }
       out.revPerDay = out.reviewsPerDay;
       out.buryRevSiblings = out.buryReviewSiblings;
       return out;
@@ -279,6 +362,26 @@
     function renderForm(curOpts) {
       var presets = loadPresets();
       var presetNames = Object.keys(presets);
+      var ed = Array.isArray(curOpts.easyDays) && curOpts.easyDays.length === 7 ? curOpts.easyDays : [1, 1, 1, 1, 1, 1, 1];
+      var dayLabels = ['週一', '週二', '週三', '週四', '週五', '週六', '週日'];
+      var easyDaysGrid =
+        '<div style="margin-top:8px;">' +
+          '<div style="font-size:12px;margin-bottom:5px;">輕鬆日排程倍率 (Easy Days — 避開假日或忙碌日堆積)</div>' +
+          '<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;">' +
+            dayLabels.map(function (dl, idx) {
+              var v = Number(ed[idx]);
+              return '<div style="display:flex;flex-direction:column;align-items:center;gap:2px;">' +
+                '<span style="font-size:11px;color:' + c.muted + ';">' + dl + '</span>' +
+                '<select data-do-ed="' + idx + '" style="width:100%;padding:3px 2px;font-size:11px;border-radius:4px;border:1px solid ' + c.border + ';background:' + c.bgInput + ';color:' + c.text + ';">' +
+                  '<option value="1"' + (v >= 0.9 ? ' selected' : '') + '>正常</option>' +
+                  '<option value="0.5"' + (v >= 0.25 && v < 0.9 ? ' selected' : '') + '>減量</option>' +
+                  '<option value="0"' + (v < 0.25 ? ' selected' : '') + '>最低</option>' +
+                '</select>' +
+              '</div>';
+            }).join('') +
+          '</div>' +
+        '</div>';
+
       m.body.innerHTML =
         sec('選項群組預設集 (Option Group Presets)',
           '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;">' +
@@ -298,24 +401,26 @@
         sec('每日上限 (Daily Limits)',
           row('每日新卡片上限', '<input type="number" min="0" max="9999" data-do-num="newPerDay" value="' + curOpts.newPerDay + '" style="' + inp + '" />') +
           row('每日複習上限', '<input type="number" min="0" max="9999" data-do-num="reviewsPerDay" value="' + curOpts.reviewsPerDay + '" style="' + inp + '" />') +
-          chk('newIgnoreReviewLimit', '新卡片忽略每日複習上限', curOpts.newIgnoreReviewLimit)
+          chk('newIgnoreReviewLimit', '新卡片忽略每日複習上限（勾選時新卡額度不受複習上限擠壓）', curOpts.newIgnoreReviewLimit)
         ) +
         sec('新卡片與遺忘 (New Cards & Lapses)',
           row('學習步驟 (Learning Steps)', '<input type="text" data-do-txt="learningSteps" value="' + esc(curOpts.learningSteps) + '" style="' + inp + '" />') +
           row('畢業間隔（天）', '<input type="number" min="1" data-do-num="graduatingInterval" value="' + curOpts.graduatingInterval + '" style="' + inp + '" />') +
           row('簡單間隔（天）', '<input type="number" min="1" data-do-num="easyInterval" value="' + curOpts.easyInterval + '" style="' + inp + '" />') +
+          row('新增卡片插入順序 (Insertion Order)', '<select data-do-sel="insertionOrder" style="' + inp + '"><option value="sequential" ' + (curOpts.insertionOrder !== 'random' ? 'selected' : '') + '>依序新增 (Sequential)</option><option value="random" ' + (curOpts.insertionOrder === 'random' ? 'selected' : '') + '>隨機位置 (Random)</option></select>') +
           row('重新學習步驟 (Relearning)', '<input type="text" data-do-txt="relearningSteps" value="' + esc(curOpts.relearningSteps) + '" style="' + inp + '" />') +
           row('難卡門檻 (Leech 失誤次數)', '<input type="number" min="1" data-do-num="leechThreshold" value="' + curOpts.leechThreshold + '" style="' + inp + '" />') +
           row('難卡處理動作', '<select data-do-sel="leechAction" style="' + inp + '"><option value="tag" ' + (curOpts.leechAction === 'tag' ? 'selected' : '') + '>僅加上 leech 標籤</option><option value="suspend" ' + (curOpts.leechAction === 'suspend' ? 'selected' : '') + '>暫停卡片並標記</option></select>')
         ) +
-        sec('FSRS 記憶演算法 (Free Spaced Repetition Scheduler)',
-          chk('fsrsEnabled', '啟用 FSRS-5 演算法（建議搭配 <1d 學習步驟）', curOpts.fsrsEnabled) +
+        sec('FSRS-6 記憶演算法與輕鬆日 (Free Spaced Repetition Scheduler)',
+          chk('fsrsEnabled', '啟用 FSRS-6 演算法（21 項參數，建議搭配 <1d 學習步驟）', curOpts.fsrsEnabled) +
           row('目標記憶保留率 (Desired Retention %)', '<input type="number" min="70" max="97" data-do-num="fsrsRetention" value="' + curOpts.fsrsRetention + '" style="' + inp + '" />') +
           row('最大間隔（天）', '<input type="number" min="1" max="36500" data-do-num="maxInterval" value="' + curOpts.maxInterval + '" style="' + inp + '" />') +
           chk('enableFuzz', '啟用間隔隨機抖動 (Interval Fuzz，避免同日堆積)', curOpts.enableFuzz !== false) +
-          '<div style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
-            '<span style="font-size:12px;color:' + c.muted + ';">個人化 19 項權重與 revlog 匯出</span>' +
-            '<button type="button" id="do-open-fsrs-opt" style="padding:5px 12px;font-size:12px;font-weight:600;border-radius:5px;border:1px solid ' + c.accent + ';background:rgba(47,101,214,0.14);color:' + c.text + ';cursor:pointer;">⚡ 優化 FSRS 參數 / 匯出入權重</button>' +
+          easyDaysGrid +
+          '<div style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+            '<span style="font-size:12px;color:' + c.muted + ';">個人化 FSRS-6 21 項權重、CMRR 建議保留率與工作量模擬器</span>' +
+            '<button type="button" id="do-open-fsrs-opt" style="padding:5px 12px;font-size:12px;font-weight:600;border-radius:5px;border:1px solid ' + c.accent + ';background:rgba(47,101,214,0.14);color:' + c.text + ';cursor:pointer;">⚡ FSRS-6 優化器 / 模擬器</button>' +
           '</div>'
         ) +
         sec('進階 SM-2 參數（關閉 FSRS 時生效）',
@@ -326,7 +431,10 @@
           row('遺忘後新間隔比例 (New Interval)', '<input type="number" step="0.05" min="0" max="1" data-do-num="newIntervalAfterLapse" value="' + (curOpts.newIntervalAfterLapse || 0) + '" style="' + inp + '" />')
         ) +
         sec('顯示順序與擱置兄弟卡 (Display Order & Burying)',
+          row('新卡片收集順序 (Gather Order)', '<select data-do-sel="newGatherOrder" style="' + inp + '"><option value="deck" ' + (curOpts.newGatherOrder === 'deck' ? 'selected' : '') + '>依牌組順序</option><option value="ascending" ' + (curOpts.newGatherOrder === 'ascending' ? 'selected' : '') + '>依建立位置升冪</option><option value="descending" ' + (curOpts.newGatherOrder === 'descending' ? 'selected' : '') + '>依建立位置降冪</option><option value="random_notes" ' + (curOpts.newGatherOrder === 'random_notes' ? 'selected' : '') + '>隨機筆記</option><option value="random_cards" ' + (curOpts.newGatherOrder === 'random_cards' ? 'selected' : '') + '>隨機卡片</option></select>') +
+          row('新卡片排序方式 (New Sort Order)', '<select data-do-sel="newSortOrder" style="' + inp + '"><option value="gather_order" ' + (curOpts.newSortOrder === 'gather_order' ? 'selected' : '') + '>依收集順序</option><option value="card_template" ' + (curOpts.newSortOrder === 'card_template' ? 'selected' : '') + '>依卡片範本順序</option><option value="random_notes" ' + (curOpts.newSortOrder === 'random_notes' ? 'selected' : '') + '>隨機筆記</option><option value="random_cards" ' + (curOpts.newSortOrder === 'random_cards' ? 'selected' : '') + '>隨機卡片</option></select>') +
           row('新卡片與複習順序', '<select data-do-sel="newReviewOrder" style="' + inp + '"><option value="mix" ' + (curOpts.newReviewOrder === 'mix' ? 'selected' : '') + '>與複習卡片混合</option><option value="new_first" ' + (curOpts.newReviewOrder === 'new_first' ? 'selected' : '') + '>先顯示新卡片</option><option value="review_first" ' + (curOpts.newReviewOrder === 'review_first' ? 'selected' : '') + '>先顯示複習卡片</option></select>') +
+          row('複習卡片排序 (Review Sort)', '<select data-do-sel="reviewSortOrder" style="' + inp + '"><option value="due" ' + (curOpts.reviewSortOrder === 'due' ? 'selected' : '') + '>到期日升冪（預設）</option><option value="due_random" ' + (curOpts.reviewSortOrder === 'due_random' ? 'selected' : '') + '>同日隨機</option><option value="ascending_ivl" ' + (curOpts.reviewSortOrder === 'ascending_ivl' ? 'selected' : '') + '>間隔由短到長</option><option value="descending_ivl" ' + (curOpts.reviewSortOrder === 'descending_ivl' ? 'selected' : '') + '>間隔由長到短</option><option value="ascending_ease" ' + (curOpts.reviewSortOrder === 'ascending_ease' ? 'selected' : '') + '>容易度由低到高</option><option value="descending_ease" ' + (curOpts.reviewSortOrder === 'descending_ease' ? 'selected' : '') + '>容易度由高到低</option><option value="relative_overdueness" ' + (curOpts.reviewSortOrder === 'relative_overdueness' ? 'selected' : '') + '>相對逾期比例（優先搶救）</option><option value="random" ' + (curOpts.reviewSortOrder === 'random' ? 'selected' : '') + '>完全隨機</option></select>') +
           chk('buryNewSiblings', '擱置同筆記的新卡片兄弟卡（直到隔日）', curOpts.buryNewSiblings) +
           chk('buryReviewSiblings', '擱置同筆記的複習兄弟卡（直到隔日）', curOpts.buryReviewSiblings) +
           chk('buryInterdaySiblings', '擱置跨日學習兄弟卡', curOpts.buryInterdaySiblings)
@@ -607,10 +715,10 @@
     if (!db || !card) return;
     if (wholeNote) {
       var siblings = await db.cards.where('nid').equals(card.nid).toArray();
-      await Promise.all(siblings.map(function (c) { return db.cards.update(c.id, { queue: -2 }); }));
+      await Promise.all(siblings.map(function (c) { return db.cards.update(c.id, { queue: -3, buriedBy: 'manual' }); }));
       showToast('已擱置此筆記的所有卡片（共 ' + siblings.length + ' 張）');
     } else {
-      await db.cards.update(card.id, { queue: -2 });
+      await db.cards.update(card.id, { queue: -3, buriedBy: 'manual' });
       showToast('已擱置此卡片（今日不再出現）');
     }
     if (typeof skipCb === 'function') skipCb();
@@ -909,16 +1017,70 @@
   });
 
   // =========================================================================
-  // 8. EDITOR PASTE-IMAGE AUTO-SAVE TO MEDIA (db.media + <img src="...">)
+  // 8. EDITOR PASTE (pasteImagesAsPng + stripHtmlOnPaste) + MINI-TOOLBAR + STICKY FIELDS
   // =========================================================================
+  var STICKY_KEY = 'anki_ipad_sticky_fields_v1';
+  function loadStickyMap() {
+    try { return JSON.parse(localStorage.getItem(STICKY_KEY) || '{}') || {}; } catch (e) { return {}; }
+  }
+  function saveStickyMap(map) {
+    try { localStorage.setItem(STICKY_KEY, JSON.stringify(map || {})); } catch (e) {}
+  }
+
+  var lastShiftHeld = false;
+  window.addEventListener('keydown', function (e) { if (e.key === 'Shift') lastShiftHeld = true; });
+  window.addEventListener('keyup', function (e) { if (e.key === 'Shift') lastShiftHeld = false; });
+
+  function setTextareaValueReact(target, nextVal, caretPos) {
+    var setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+    if (setter) setter.call(target, nextVal);
+    else target.value = nextVal;
+    if (caretPos != null) {
+      target.selectionStart = target.selectionEnd = caretPos;
+    }
+    target.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  function convertImageBlobToPng(blob) {
+    return new Promise(function (resolve) {
+      try {
+        var url = URL.createObjectURL(blob);
+        var img = new Image();
+        img.onload = function () {
+          try {
+            var cvs = document.createElement('canvas');
+            cvs.width = img.naturalWidth || img.width || 1;
+            cvs.height = img.naturalHeight || img.height || 1;
+            cvs.getContext('2d').drawImage(img, 0, 0);
+            URL.revokeObjectURL(url);
+            cvs.toBlob(function (pngBlob) {
+              resolve(pngBlob || blob);
+            }, 'image/png');
+          } catch (e) {
+            URL.revokeObjectURL(url);
+            resolve(blob);
+          }
+        };
+        img.onerror = function () { URL.revokeObjectURL(url); resolve(blob); };
+        img.src = url;
+      } catch (e) {
+        resolve(blob);
+      }
+    });
+  }
+
   window.addEventListener('paste', async function (ev) {
     if (document.getElementById('anki-io-studio-dlg')) return;
     var target = ev.target;
     if (!target) return;
     var isEditable = target.tagName === 'TEXTAREA' || target.isContentEditable;
     if (!isEditable) return;
-    var items = ev.clipboardData && ev.clipboardData.items;
-    if (!items) return;
+    var prefs = window.__ANKI_PREFS__ || {};
+    var cd = ev.clipboardData;
+    if (!cd) return;
+
+    // 1. Check pasted image
+    var items = cd.items || [];
     var imgFile = null;
     for (var i = 0; i < items.length; i++) {
       if (items[i].type && items[i].type.startsWith('image/')) {
@@ -926,33 +1088,177 @@
         break;
       }
     }
-    if (!imgFile) return;
-    var db = window.__ANKI_DB__;
-    if (!db || !db.media) return;
-    ev.preventDefault();
-    var ext = (imgFile.type.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '') || 'png';
-    var filename = 'paste_' + Date.now() + '.' + ext;
-    try {
-      await db.media.put({ name: filename, blob: imgFile, mimeType: imgFile.type || 'image/png' });
-      var tagHtml = '<img src="' + filename + '">';
-      if (target.tagName === 'TEXTAREA') {
-        var start = target.selectionStart || 0;
-        var end = target.selectionEnd || 0;
-        var val = target.value || '';
-        var nextVal = val.slice(0, start) + tagHtml + val.slice(end);
-        var setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
-        if (setter) setter.call(target, nextVal);
-        else target.value = nextVal;
-        target.selectionStart = target.selectionEnd = start + tagHtml.length;
-        target.dispatchEvent(new Event('input', { bubbles: true }));
-      } else if (target.isContentEditable) {
-        document.execCommand('insertText', false, tagHtml);
+    if (imgFile) {
+      var db = window.__ANKI_DB__;
+      if (!db || !db.media) return;
+      ev.preventDefault();
+      var saveBlob = imgFile;
+      var saveMime = imgFile.type || 'image/png';
+      var ext = (saveMime.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '') || 'png';
+      if (prefs.pasteImagesAsPng && saveMime !== 'image/png') {
+        saveBlob = await convertImageBlobToPng(imgFile);
+        saveMime = 'image/png';
+        ext = 'png';
       }
-      showToast('已自動儲存剪貼簿圖片至媒體庫：' + filename);
-    } catch (e) {
-      showToast('圖片貼上儲存失敗');
+      var filename = 'paste_' + Date.now() + '.' + ext;
+      try {
+        await db.media.put({ name: filename, blob: saveBlob, mimeType: saveMime, updatedAt: Date.now() });
+        var tagHtml = '<img src="' + filename + '">';
+        if (target.tagName === 'TEXTAREA') {
+          var start = target.selectionStart || 0;
+          var end = target.selectionEnd || 0;
+          var val = target.value || '';
+          setTextareaValueReact(target, val.slice(0, start) + tagHtml + val.slice(end), start + tagHtml.length);
+        } else if (target.isContentEditable) {
+          document.execCommand('insertText', false, tagHtml);
+        }
+        showToast('已自動儲存剪貼簿圖片至媒體庫：' + filename + (prefs.pasteImagesAsPng ? ' (PNG)' : ''));
+      } catch (e) {
+        showToast('圖片貼上儲存失敗');
+      }
+      return;
+    }
+
+    // 2. Strip HTML on paste when preference is enabled (and Shift not held)
+    if (prefs.stripHtmlOnPaste && !lastShiftHeld) {
+      var htmlData = cd.getData('text/html');
+      var plainData = cd.getData('text/plain');
+      if (htmlData || (plainData && /<[a-z][\s\S]*>/i.test(plainData))) {
+        ev.preventDefault();
+        var cleaned = plainData ? stripHtmlToPlainText(plainData) : stripHtmlToPlainText(htmlData);
+        if (target.tagName === 'TEXTAREA') {
+          var s0 = target.selectionStart || 0;
+          var e0 = target.selectionEnd || 0;
+          var v0 = target.value || '';
+          setTextareaValueReact(target, v0.slice(0, s0) + cleaned + v0.slice(e0), s0 + cleaned.length);
+        } else if (target.isContentEditable) {
+          document.execCommand('insertText', false, cleaned);
+        }
+      }
     }
   });
+
+  // Rich Editing Mini-Toolbar (Bold / Italic / Underline / Next Cloze) + Sticky Field Pin
+  function enhanceCardEditorFields() {
+    // Only enhance card field textareas inside the main Add/Edit card editor (not dialogs like CSV/NoteType/FSRS)
+    var textareas = document.querySelectorAll('textarea');
+    textareas.forEach(function (ta, idx) {
+      if (ta.dataset.ankiToolbarAttached === '1') return;
+      if (ta.closest('[id^="anki-"][id$="-dlg"], [id^="anki-"][id$="-modal"]')) return;
+      var ph = String(ta.getAttribute('placeholder') || '');
+      // Identify Add/Edit card field textareas by placeholder or parent structure
+      var parent = ta.parentElement;
+      if (!parent) return;
+      var labelEl = parent.querySelector('label');
+      var looksLikeField = ph.includes('輸入') || ph.includes('LaTeX') || ph.includes('填空') || (labelEl && /正面|背面|文字|額外|欄位|Front|Back|Text|Extra/i.test(labelEl.textContent || ''));
+      if (!looksLikeField) return;
+
+      ta.dataset.ankiToolbarAttached = '1';
+      var fieldKey = 'default:' + idx;
+      var modelSel = document.querySelector('select');
+      // Try to read selected model ID if available on page
+      var allSelects = Array.from(document.querySelectorAll('select'));
+      allSelects.forEach(function (s) {
+        if (s.value && /^\d{4,}$/.test(s.value) && s.options && s.options[s.selectedIndex] && /基本|填空|Basic|Cloze|輸入|反轉/i.test(s.options[s.selectedIndex].text || '')) {
+          fieldKey = s.value + ':' + idx;
+        }
+      });
+
+      var c = theme();
+      var bar = document.createElement('div');
+      bar.className = 'anki-rich-mini-toolbar';
+      bar.style.cssText = 'display:flex;align-items:center;gap:4px;margin-bottom:5px;flex-wrap:wrap;';
+      var btnCss = 'padding:2px 7px;font-size:11px;font-weight:600;border-radius:4px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;line-height:1.4;';
+
+      function mkBtn(html, title, onClick) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.innerHTML = html;
+        b.title = title;
+        b.style.cssText = btnCss;
+        b.onmousedown = function (e) { e.preventDefault(); }; // preserve textarea selection
+        b.onclick = onClick;
+        return b;
+      }
+
+      function wrapSelection(openTag, closeTag) {
+        var s = ta.selectionStart || 0;
+        var e = ta.selectionEnd || 0;
+        var val = ta.value || '';
+        var sel = val.slice(s, e);
+        var next = val.slice(0, s) + openTag + sel + closeTag + val.slice(e);
+        setTextareaValueReact(ta, next, s + openTag.length + sel.length + closeTag.length);
+        ta.focus();
+      }
+
+      bar.appendChild(mkBtn('<b>B</b>', '粗體 (<b>)', function () { wrapSelection('<b>', '</b>'); }));
+      bar.appendChild(mkBtn('<i>I</i>', '斜體 (<i>)', function () { wrapSelection('<i>', '</i>'); }));
+      bar.appendChild(mkBtn('<u>U</u>', '底線 (<u>)', function () { wrapSelection('<u>', '</u>'); }));
+      bar.appendChild(mkBtn('{{cN::}}', '插入下一個填空 (Cloze)', function (ev) {
+        var res = insertNextClozeTag(ta.value, ta.selectionStart, ta.selectionEnd, ev.altKey);
+        setTextareaValueReact(ta, res.value, res.cursorPos);
+        ta.focus();
+      }));
+
+      // Per-field Sticky pin button
+      var stickyMap = loadStickyMap();
+      var isSticky = Boolean(stickyMap[fieldKey]);
+      var pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = 'anki-sticky-pin-btn';
+      pinBtn.setAttribute('data-sticky-key', fieldKey);
+      pinBtn.title = '釘選欄位 (Sticky)：按下「儲存並繼續新增」後保留此欄內容';
+      function syncPinStyle() {
+        pinBtn.textContent = isSticky ? '📌 已釘選' : '📌 釘選';
+        pinBtn.style.cssText = btnCss + (isSticky ? ('margin-left:auto;border-color:' + c.accent + ';background:rgba(47,101,214,0.22);color:' + (c.isDark ? '#93c5fd' : '#1d4ed8') + ';') : 'margin-left:auto;opacity:0.8;');
+      }
+      syncPinStyle();
+      pinBtn.onclick = function () {
+        var curMap = loadStickyMap();
+        isSticky = !isSticky;
+        curMap[fieldKey] = isSticky;
+        // Also mirror by field index on 'default' fallback
+        curMap['idx:' + idx] = isSticky;
+        saveStickyMap(curMap);
+        syncPinStyle();
+        showToast(isSticky ? '已釘選此欄位（繼續新增時保留內容）' : '已取消釘選此欄位');
+      };
+      bar.appendChild(pinBtn);
+
+      parent.insertBefore(bar, ta);
+    });
+  }
+
+  if (typeof MutationObserver === 'function') {
+    var edObsTimer = null;
+    var edObs = new MutationObserver(function () {
+      clearTimeout(edObsTimer);
+      edObsTimer = setTimeout(enhanceCardEditorFields, 120);
+    });
+    document.addEventListener('DOMContentLoaded', function () {
+      enhanceCardEditorFields();
+      edObs.observe(document.body, { childList: true, subtree: true });
+    });
+  }
+
+  window.__ANKI_GET_NEXT_FIELD_VALUES__ = function (model, prevValues) {
+    var sm = loadStickyMap();
+    var mid = model && model.id != null ? String(model.id) : 'default';
+    var flds = (model && Array.isArray(model.flds)) ? model.flds : [];
+    var merged = Object.assign({}, sm);
+    flds.forEach(function (_, idx) {
+      var k = mid + ':' + idx;
+      if (merged[k] === undefined && merged['idx:' + idx] !== undefined) {
+        merged[k] = merged['idx:' + idx];
+      }
+    });
+    return getNextFieldValuesWithSticky(model, prevValues, merged);
+  };
+  window.__ANKI_GET_INSERTION_DUE__ = function (deckId, existingNewCards, fallbackDue) {
+    var opts = getDeckOpts(deckId);
+    return computeInsertionDue(opts, existingNewCards, fallbackDue);
+  };
+  window.__ANKI_INSERT_CLOZE_TAG__ = insertNextClozeTag;
 
   window.__ANKI_GET_DECK_OPTS__ = getDeckOpts;
   window.__ANKI_OPEN_DECK_OPTIONS__ = openDeckOptionsDialog;

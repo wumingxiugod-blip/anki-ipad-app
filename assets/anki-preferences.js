@@ -282,9 +282,9 @@
           '</div>';
       } else if (activeTab === 'editing') {
         bodyHtml =
-          fieldset('編輯',
-            chk('pasteImagesAsPng', '將剪貼板影像轉換為 PNG 格式', '桌面版專屬，網頁版未套用') +
-            chk('stripHtmlOnPaste', '自動清除文字格式', '桌面版專屬，網頁版未套用') +
+          fieldset('編輯（即時套用於新增／編輯卡片）',
+            chk('pasteImagesAsPng', '將剪貼板影像自動轉換為 PNG 格式') +
+            chk('stripHtmlOnPaste', '貼上文字時自動清除 HTML 格式（按住 Shift 貼上可暫時保留）') +
             row('預設牌組',
               '<select data-pref-sel="defaultDeckBehavior" style="' + inputStyle + '">' +
                 '<option value="current" ' + (prefs.defaultDeckBehavior === 'current' ? 'selected' : '') + '>新增筆記時，預設加入當前牌組</option>' +

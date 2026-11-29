@@ -77,10 +77,16 @@ test('Offline KaTeX renderer converts Anki MathJax & LaTeX tags without corrupti
   assert.doesNotMatch(rendered, /\[\$\]/);
 });
 
-test('FSRS-5 optimizer evaluates, improves Log-Loss, exports revlog CSV, and reschedules existing review cards', () => {
-  assert.throws(() => fsrsOpt.parseWeightsString('1,2,3'), /19/);
+test('FSRS-6 optimizer (21 params) evaluates, migrates 19->21 losslessly, improves Log-Loss, exports revlog CSV, and reschedules existing review cards', () => {
+  assert.throws(() => fsrsOpt.parseWeightsString('1,2,3'), /21/);
   const parsed = fsrsOpt.parseWeightsString(fsrsOpt.DEFAULT_W.join(', '));
-  assert.equal(parsed.length, 19);
+  assert.equal(parsed.length, 21);
+  // 19-param FSRS-5 weights migrate cleanly to 21-param FSRS-6 with [0.0, 0.5]
+  const legacy19 = fsrsOpt.DEFAULT_W.slice(0, 19);
+  const migrated = fsrsOpt.parseWeightsString(legacy19.join(', '));
+  assert.equal(migrated.length, 21);
+  assert.equal(migrated[19], 0.0);
+  assert.equal(migrated[20], 0.5);
 
   // Synthetic review history: 20 cards reviewed 3 times each
   const logs = [];
@@ -93,7 +99,7 @@ test('FSRS-5 optimizer evaluates, improves Log-Loss, exports revlog CSV, and res
 
   const res = fsrsOpt.optimizeFsrsWeights(logs, fsrsOpt.DEFAULT_W, 2);
   assert.equal(res.ok, true);
-  assert.equal(res.weights.length, 19);
+  assert.equal(res.weights.length, 21);
   assert.ok(res.before.sampleCount === 40);
   assert.ok(res.after.logLoss <= res.before.logLoss + 1e-4);
 
@@ -115,9 +121,9 @@ test('FSRS-5 optimizer evaluates, improves Log-Loss, exports revlog CSV, and res
   assert.equal(rRes.fsrsStateUpdates['99'], undefined);
 });
 
-test('FSRS-5 core formulas in complete-suite match expected golden ranges and monotonicity', () => {
+test('FSRS-6 core formulas in complete-suite match expected golden ranges and monotonicity', () => {
   const w = completeSuite.DEFAULT_W;
-  assert.equal(w.length, 19);
+  assert.equal(w.length, 21);
   const s1 = completeSuite.initS(1, w);
   const s3 = completeSuite.initS(3, w);
   const s4 = completeSuite.initS(4, w);
@@ -577,16 +583,28 @@ test('v3 buildStudyQueue enforces daily new/review limits, sibling burying, and 
     { id: 7, nid: 202, did: 1, queue: 0, due: 3 },            // new #2
     { id: 8, nid: 203, did: 1, queue: 0, due: 4 }             // new #3 (over newPerDay=2 limit)
   ];
-  const queue = completeSuite.buildStudyQueue(
+  const queueIgnoreRev = completeSuite.buildStudyQueue(
     cards,
     [],
-    { newPerDay: 2, revPerDay: 1, buryNewSiblings: true, buryRevSiblings: true, nextDayStartsAt: 4 },
+    { newPerDay: 2, revPerDay: 1, newReviewOrder: 'review_first', newIgnoreReviewLimit: true, buryNewSiblings: true, buryRevSiblings: true, nextDayStartsAt: 4 },
     { learnAheadLimit: 20, nextDayStartsAt: 4 },
     nowMs,
     50
   );
-  const ids = JSON.parse(JSON.stringify(queue.map((c) => c.id)));
-  assert.deepEqual(ids, [1, 2, 5, 7]);
+  const idsIgnoreRev = JSON.parse(JSON.stringify(queueIgnoreRev.map((c) => c.id)));
+  assert.deepEqual(idsIgnoreRev, [1, 2, 5, 7]);
+
+  // When newIgnoreReviewLimit is false and revPerDay=1 is fully consumed by card 2, new cards are capped to 0
+  const queueRespectRev = completeSuite.buildStudyQueue(
+    cards,
+    [],
+    { newPerDay: 2, revPerDay: 1, newIgnoreReviewLimit: false, buryNewSiblings: true, buryRevSiblings: true, nextDayStartsAt: 4 },
+    { learnAheadLimit: 20, nextDayStartsAt: 4 },
+    nowMs,
+    50
+  );
+  const idsRespectRev = JSON.parse(JSON.stringify(queueRespectRev.map((c) => c.id)));
+  assert.deepEqual(idsRespectRev, [1, 2]);
 });
 
 test('Leech evaluation tags note and suspends card when leechAction is suspend', () => {
@@ -792,4 +810,342 @@ test('CSV Cards exporter respects selected cardIds and Advanced Stats computes 3
   assert.equal(stats.reviews30.length, 30);
   assert.equal(stats.today.count, 1);
 });
+
+// =========================================================================
+// v20 REMAINING GAPS CLOSURE SUITES (P0.1 - P2.1)
+// =========================================================================
+
+test('P0.1 Queue options: newReviewOrder (mix/new_first/review_first), buryInterdaySiblings, reviewsPerDay/revPerDay, gather/sort orders, and insertionOrder', () => {
+  const nowMs = new Date(2026, 5, 10, 10, 0, 0).getTime();
+  const nowSec = Math.floor(nowMs / 1000);
+  const cards = [
+    { id: 10, nid: 100, did: 1, ord: 0, queue: 2, ivl: 30, due: nowSec - 10 * 86400 },
+    { id: 11, nid: 101, did: 1, ord: 0, queue: 2, ivl: 5, due: nowSec - 2 * 86400 },
+    { id: 12, nid: 102, did: 1, ord: 0, queue: 2, ivl: 12, due: nowSec - 6 * 86400 },
+    { id: 20, nid: 200, did: 1, ord: 0, queue: 0, ivl: 0, due: 1 },
+    { id: 21, nid: 201, did: 1, ord: 0, queue: 0, ivl: 0, due: 2 },
+    { id: 22, nid: 202, did: 1, ord: 0, queue: 0, ivl: 0, due: 3 }
+  ];
+  const baseOpts = { newPerDay: 3, reviewsPerDay: 3, newIgnoreReviewLimit: true, buryNewSiblings: false, buryRevSiblings: false, buryInterdaySiblings: false };
+
+  const qRevFirst = completeSuite.buildStudyQueue(cards, [], { ...baseOpts, newReviewOrder: 'review_first' }, {}, nowMs, 50).map((c) => c.id);
+  const qNewFirst = completeSuite.buildStudyQueue(cards, [], { ...baseOpts, newReviewOrder: 'new_first' }, {}, nowMs, 50).map((c) => c.id);
+  const qMix = completeSuite.buildStudyQueue(cards, [], { ...baseOpts, newReviewOrder: 'mix' }, {}, nowMs, 50).map((c) => c.id);
+
+  assert.deepEqual(JSON.parse(JSON.stringify(qRevFirst)), [10, 12, 11, 20, 21, 22]);
+  assert.deepEqual(JSON.parse(JSON.stringify(qNewFirst)), [20, 21, 22, 10, 12, 11]);
+  assert.notEqual(JSON.stringify(qMix), JSON.stringify(qRevFirst));
+  assert.notEqual(JSON.stringify(qMix), JSON.stringify(qNewFirst));
+  assert.equal(qMix.length, 6);
+
+  // Interday learning sibling burying (queue === 3)
+  const interdayCards = [
+    { id: 30, nid: 300, did: 1, queue: 3, due: nowSec - 10 },
+    { id: 31, nid: 300, did: 1, queue: 3, due: nowSec - 5 },
+    { id: 32, nid: 301, did: 1, queue: 3, due: nowSec - 2 }
+  ];
+  const qBuryInterday = completeSuite.buildStudyQueue(interdayCards, [], { buryInterdaySiblings: true }, {}, nowMs, 50).map((c) => c.id);
+  const qKeepInterday = completeSuite.buildStudyQueue(interdayCards, [], { buryInterdaySiblings: false }, {}, nowMs, 50).map((c) => c.id);
+  assert.deepEqual(JSON.parse(JSON.stringify(qBuryInterday)), [30, 32]);
+  assert.deepEqual(JSON.parse(JSON.stringify(qKeepInterday)), [30, 31, 32]);
+
+  // Unified reviewsPerDay vs revPerDay
+  const qUnified = completeSuite.buildStudyQueue(cards, [], { newPerDay: 0, reviewsPerDay: 2, newIgnoreReviewLimit: true }, {}, nowMs, 50);
+  assert.equal(qUnified.length, 2);
+
+  // newGatherOrder descending + newSortOrder card_template
+  const multiOrdNew = [
+    { id: 40, nid: 400, did: 1, ord: 1, queue: 0, due: 1 },
+    { id: 41, nid: 401, did: 1, ord: 0, queue: 0, due: 2 },
+    { id: 42, nid: 402, did: 1, ord: 0, queue: 0, due: 3 }
+  ];
+  const qDesc = completeSuite.buildStudyQueue(multiOrdNew, [], { newPerDay: 2, newIgnoreReviewLimit: true, newGatherOrder: 'descending', newSortOrder: 'gather' }, {}, nowMs, 50).map((c) => c.id);
+  assert.deepEqual(JSON.parse(JSON.stringify(qDesc)), [42, 41]);
+  const qByTmpl = completeSuite.buildStudyQueue(multiOrdNew, [], { newPerDay: 3, newIgnoreReviewLimit: true, newGatherOrder: 'ascending', newSortOrder: 'card_template' }, {}, nowMs, 50).map((c) => c.id);
+  assert.deepEqual(JSON.parse(JSON.stringify(qByTmpl)), [41, 42, 40]);
+
+  // reviewSortOrder ascending_ivl vs descending_ivl
+  const qAscIvl = completeSuite.buildStudyQueue(cards.slice(0, 3), [], { reviewsPerDay: 3, reviewSortOrder: 'ascending_ivl' }, {}, nowMs, 50).map((c) => c.id);
+  const qDescIvl = completeSuite.buildStudyQueue(cards.slice(0, 3), [], { reviewsPerDay: 3, reviewSortOrder: 'descending_ivl' }, {}, nowMs, 50).map((c) => c.id);
+  assert.deepEqual(JSON.parse(JSON.stringify(qAscIvl)), [11, 12, 10]);
+  assert.deepEqual(JSON.parse(JSON.stringify(qDescIvl)), [10, 12, 11]);
+
+  // insertionOrder sequential vs random
+  const seqDue = powerFeatures.computeInsertionDue({ insertionOrder: 'sequential' }, [{ queue: 0, due: 10 }, { queue: 0, due: 25 }], 999);
+  assert.equal(seqDue, 26);
+  const randDue = powerFeatures.computeInsertionDue({ insertionOrder: 'random' }, [{ queue: 0, due: 10 }, { queue: 0, due: 25 }], 999, () => 0.5);
+  assert.ok(randDue >= 1 && randDue <= 1000000);
+  assert.notEqual(randDue, 999);
+});
+
+test('P0.2 {{type:Field}} compareTypeAnswer diff and XSS-safe sanitizer preservation of <input id="typeans">', () => {
+  const exact = completeSuite.compareTypeAnswer('  Hello World  ', 'hello world');
+  assert.equal(exact.caseInsensitiveMatch, true);
+  assert.equal(exact.exact, false);
+  assert.match(exact.html, /typeGood/);
+
+  const diff = completeSuite.compareTypeAnswer('cat', 'cart');
+  assert.equal(diff.caseInsensitiveMatch, false);
+  assert.match(diff.html, /typeMissed/);
+  assert.match(diff.html, /typeGood/);
+
+  const xssDiff = completeSuite.compareTypeAnswer('<img src=x onerror=alert(1)>', 'safe');
+  assert.doesNotMatch(xssDiff.html, /<img/i);
+  assert.match(xssDiff.html, /&lt;/);
+
+  // Sanitizer preserves <input id="typeans" ...> while stripping inline event handlers
+  const inputHtml = '<div class="anki-type-box"><input type="text" id="typeans" class="anki-type-input" data-type-field="Back" data-expected="abc" oninput="alert(1)" onkeydown="alert(2)" onclick="alert(3)" /></div>';
+  const cleanInput = sanitizer.sanitizeCardHtml(inputHtml);
+  assert.match(cleanInput, /<input/);
+  assert.match(cleanInput, /id="typeans"/);
+  assert.match(cleanInput, /class="anki-type-input"/);
+  assert.doesNotMatch(cleanInput, /oninput/i);
+  assert.doesNotMatch(cleanInput, /onkeydown/i);
+  assert.doesNotMatch(cleanInput, /onclick/i);
+});
+
+test('P0.3 Google Drive 3-way field-level merge, OAuth redirect flow, resumable upload, and paginated findFileInFolder', async () => {
+  // 3-way field-level merge: non-conflicting field edits auto-merge with 0 conflicts
+  const baseFlds = ['Original Q', 'Original A', 'Original Extra'];
+  const localNote = { id: 10, flds: ['Updated Q (Local)', 'Original A', 'Original Extra'], tags: ['a'], mod: 2000 };
+  const remoteNote = { id: 10, flds: ['Original Q', 'Updated A (Remote)', 'Original Extra'], tags: ['b'], mod: 3000 };
+  const autoRes = gdriveSync.mergeNoteFields3Way(localNote, remoteNote, baseFlds);
+  assert.equal(autoRes.fieldConflicts.length, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(autoRes.note.flds)), ['Updated Q (Local)', 'Updated A (Remote)', 'Original Extra']);
+
+  // Concurrent edit on same field flags granular field conflict
+  const localConflict = { id: 10, flds: ['Local Q', 'Same A'], mod: 2000 };
+  const remoteConflict = { id: 10, flds: ['Remote Q', 'Same A'], mod: 3000 };
+  const conflictRes = gdriveSync.mergeNoteFields3Way(localConflict, remoteConflict, ['Base Q', 'Same A']);
+  assert.equal(conflictRes.fieldConflicts.length, 1);
+  assert.equal(conflictRes.fieldConflicts[0].fieldIdx, 0);
+
+  // Wired into mergeSyncSnapshots with baseNoteFldsMap: 0 note conflicts when different fields edited
+  const t0 = 1000;
+  const mergedSnap = gdriveSync.mergeSyncSnapshots(
+    { version: 2, updatedAt: 2000, decks: [], models: [], notes: [localNote], cards: [], reviewLogs: [], tombstones: {} },
+    { version: 2, updatedAt: 3000, decks: [], models: [], notes: [remoteNote], cards: [], reviewLogs: [], tombstones: {} },
+    t0,
+    { '10': baseFlds }
+  );
+  assert.equal(mergedSnap._meta.conflicts.length, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(mergedSnap.notes[0].flds)), ['Updated Q (Local)', 'Updated A (Remote)', 'Original Extra']);
+
+  // OAuth full-page redirect URL & hash callback parser
+  const authUrl = gdriveSync.buildOAuthRedirectUrl('my-client.apps.googleusercontent.com', 'https://app.example.com/', 'state123');
+  assert.match(authUrl, /^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?/);
+  assert.match(authUrl, /response_type=token/);
+  assert.match(authUrl, /state=state123/);
+
+  const parsedHash = gdriveSync.parseOAuthHashFragment('#access_token=ya29.TEST&expires_in=3600&state=state123&token_type=Bearer');
+  assert.equal(parsedHash.accessToken, 'ya29.TEST');
+  assert.equal(parsedHash.expiresIn, 3600);
+  assert.equal(parsedHash.state, 'state123');
+  assert.ok(!parsedHash.error);
+
+  const parsedErr = gdriveSync.parseOAuthHashFragment('#error=access_denied&error_description=User%20denied');
+  assert.equal(parsedErr.error, 'access_denied');
+
+  // Resumable chunked upload: 1MB payload with 512KB chunks -> 308 then 200
+  const rawPayload = new Uint8Array(1024 * 1024);
+  const fakeBlob = {
+    size: rawPayload.length,
+    type: 'application/octet-stream',
+    slice(start, end) {
+      const sub = rawPayload.slice(start, end);
+      return { size: sub.length, bytes: sub };
+    }
+  };
+  const calls = [];
+  const uploaded = await gdriveSync.uploadFileResumable(
+    'folder-1',
+    null,
+    'big.bin',
+    fakeBlob,
+    'application/octet-stream',
+    {},
+    async (url, init) => {
+      calls.push({ url, method: init.method, headers: init.headers });
+      if (calls.length === 1) {
+        assert.match(url, /uploadType=resumable/);
+        return { ok: true, status: 200, headers: { get: (k) => (k.toLowerCase() === 'location' ? 'https://upload.example/session-1' : null) } };
+      }
+      if (calls.length === 2) {
+        assert.equal(init.headers['Content-Range'], 'bytes 0-524287/1048576');
+        return { ok: false, status: 308, headers: { get: () => null } };
+      }
+      assert.equal(init.headers['Content-Range'], 'bytes 524288-1048575/1048576');
+      return { ok: true, status: 200, json: async () => ({ id: 'file-big-1', name: 'big.bin' }) };
+    },
+    512 * 1024
+  );
+  assert.equal(calls.length, 3);
+  assert.equal(uploaded.id, 'file-big-1');
+
+  // findFileInFolderPaginated walks nextPageToken to page 2
+  let findCalls = 0;
+  const found = await gdriveSync.findFileInFolderPaginated('folder-1', 'anki_ipad_sync_v2.json', async (url) => {
+    findCalls++;
+    if (findCalls === 1) return { files: [], nextPageToken: 'NEXT_2' };
+    assert.ok(url.includes('pageToken=NEXT_2'));
+    return { files: [{ id: 'snap-2', name: 'anki_ipad_sync_v2.json' }] };
+  });
+  assert.equal(findCalls, 2);
+  assert.equal(found.id, 'snap-2');
+});
+
+test('P1.1 FSRS-6 lossless 19->21 migration, Easy Days shifting, Workload Simulator, and CMRR', () => {
+  // Lossless 19->21 migration: w[20] = 0.5 yields exact FSRS-5 decay=-0.5 and factor=19/81
+  const legacy19 = completeSuite.DEFAULT_W.slice(0, 19);
+  const migrated21 = completeSuite.migrateWeightsToFsrs6(legacy19);
+  assert.equal(migrated21.length, 21);
+  assert.equal(migrated21[19], 0.0);
+  assert.equal(migrated21[20], 0.5);
+  const df = completeSuite.fsrsDecayFactor(migrated21);
+  assert.ok(Math.abs(df.decay - (-0.5)) < 1e-9);
+  assert.ok(Math.abs(df.factor - (19 / 81)) < 1e-6);
+
+  // Easy Days (Mon=0..Sun=6) shifts a review landing on Sunday (weight 0) to adjacent normal weekday (weight 1)
+  // 2026-06-01 is Monday; +6 days = 2026-06-07 (Sunday, Mon0 index 6).
+  const monDayStartSec = Math.floor(new Date(2026, 5, 1, 4, 0, 0).getTime() / 1000);
+  const easyDays = [1, 1, 1, 1, 1, 0, 0]; // Mon..Fri=1 (normal), Sat=0 & Sun=0 (minimum)
+  const shiftedIvl = completeSuite.applyEasyDays(6, monDayStartSec, easyDays, 36500);
+  const landedDow = new Date((monDayStartSec + shiftedIvl * 86400 + 43200) * 1000).getDay();
+  assert.notEqual(landedDow, 0, 'Easy Days should shift review off Sunday');
+  assert.notEqual(landedDow, 6, 'Easy Days should shift review off Saturday');
+
+  // Workload Simulator & CMRR
+  const sim = fsrsOpt.simulateFsrsWorkload(fsrsOpt.DEFAULT_W, 0.9, 15, 60, 36500);
+  assert.equal(sim.horizonDays, 60);
+  assert.ok(sim.avgReviewsPerDay > 0);
+  assert.ok(sim.totalReviews > 0);
+  assert.ok(sim.expectedMemorized > 0);
+
+  const cmrr = fsrsOpt.computeRecommendedRetention(fsrsOpt.DEFAULT_W, 15, 36500);
+  assert.ok(cmrr.recommendedRetentionPct >= 70 && cmrr.recommendedRetentionPct <= 95);
+  assert.ok(cmrr.curve.length >= 20);
+});
+
+test('P1.2 CSV multi-card & Cloze card generation and dual collection.anki21/anki2 APKG writer', () => {
+  const clozeModel = {
+    id: 20,
+    name: 'Cloze',
+    type: 1,
+    flds: [{ name: 'Text' }, { name: 'Extra' }],
+    tmpls: [{ name: 'Cloze', ord: 0, qfmt: '{{cloze:Text}}', afmt: '{{cloze:Text}}<br>{{Extra}}' }]
+  };
+  const clozeCards = completeSuite.buildCsvImportCards(
+    { id: 500, mid: 20, flds: ['{{c1::Mitochondria}} is the {{c2::powerhouse}} of {{c3::cells}}', 'Bio'] },
+    clozeModel,
+    1,
+    1000,
+    1700000000
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(clozeCards.map((c) => c.ord))), [0, 1, 2]);
+
+  const revModel = {
+    id: 21,
+    name: 'Basic (and reversed card)',
+    type: 0,
+    flds: [{ name: 'Front' }, { name: 'Back' }],
+    tmpls: [
+      { name: 'Card 1', ord: 0, qfmt: '{{Front}}', afmt: '{{Back}}' },
+      { name: 'Card 2', ord: 1, qfmt: '{{Back}}', afmt: '{{Front}}' }
+    ]
+  };
+  const bothCards = completeSuite.buildCsvImportCards({ id: 501, mid: 21, flds: ['Hello', '你好'] }, revModel, 1, 2000, 1700000000);
+  assert.equal(bothCards.length, 2);
+  const onlyOneCard = completeSuite.buildCsvImportCards({ id: 502, mid: 21, flds: ['Hello', '   '] }, revModel, 1, 3000, 1700000000);
+  assert.equal(onlyOneCard.length, 1);
+  assert.equal(onlyOneCard[0].ord, 0);
+
+  // Bundle APKG writer emits both collection.anki21 and collection.anki2
+  const bundleCode = fs.readFileSync(new URL('../assets/index-CDBUcjrH.js', import.meta.url), 'utf8');
+  assert.match(bundleCode, /T\.file\(`collection\.anki21`,E\),T\.file\(`collection\.anki2`,E\)/);
+});
+
+test('P1.3 Extended search syntax: introduced, rated, prop:s/d/r, mid, buried-sibling/manually, dupe, and syntax errors', () => {
+  const nowMs = Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
+  const modelA = { id: 10001, name: 'Basic', flds: [{ name: 'Front' }, { name: 'Back' }], tmpls: [{ name: 'Card 1', ord: 0 }] };
+  const items = [
+    {
+      card: { id: 1, nid: 10, did: 1, ord: 0, queue: 2, type: 2, ivl: 10, reps: 4, lapses: 0, factor: 2500, due: nowSec + 5 * 86400 },
+      note: { id: 10, mid: 10001, flds: ['DuplicateKey', 'Ans 1'], tags: [], mod: nowSec - 100 },
+      model: modelA,
+      deck: { id: 1, name: 'Bio' },
+      modelName: 'Basic',
+      reviewLogs: [
+        { cardId: 1, rating: 3, reviewedAt: nowMs - 2 * 86400000 },
+        { cardId: 1, rating: 4, reviewedAt: nowMs - 3600000 }
+      ],
+      fsrs: { s: 25.0, d: 3.5, lastReview: nowMs - 2 * 86400000 }
+    },
+    {
+      card: { id: 2, nid: 11, did: 1, ord: 0, queue: -2, type: 2, ivl: 3, reps: 2, lapses: 1, factor: 2100, due: nowSec },
+      note: { id: 11, mid: 10001, flds: ['DuplicateKey', 'Ans 2'], tags: [], mod: nowSec - 100 },
+      model: modelA,
+      deck: { id: 1, name: 'Bio' },
+      modelName: 'Basic',
+      reviewLogs: [{ cardId: 2, rating: 1, reviewedAt: nowMs - 3600000 }],
+      fsrs: { s: 2.0, d: 8.2, lastReview: nowMs - 10 * 86400000 }
+    },
+    {
+      card: { id: 3, nid: 12, did: 1, ord: 0, queue: -3, type: 0, ivl: 0, reps: 0, lapses: 0, factor: 2500, due: 1 },
+      note: { id: 12, mid: 20002, flds: ['UniqueKey', 'Ans 3'], tags: [], mod: nowSec - 100 },
+      model: { ...modelA, id: 20002 },
+      deck: { id: 1, name: 'Bio' },
+      modelName: 'Basic',
+      reviewLogs: []
+    }
+  ];
+  const opts = {};
+
+  assert.equal(completeSuite.evalAnkiSearch('introduced:3', items[0], nowMs, opts), true);
+  assert.equal(completeSuite.evalAnkiSearch('introduced:1', items[0], nowMs, opts), false);
+  assert.equal(completeSuite.evalAnkiSearch('rated:1:4', items[0], nowMs, opts), true);
+  assert.equal(completeSuite.evalAnkiSearch('rated:1:1', items[0], nowMs, opts), false);
+  assert.equal(completeSuite.evalAnkiSearch('rated:1:1', items[1], nowMs, opts), true);
+
+  assert.equal(completeSuite.evalAnkiSearch('prop:s>20 prop:d<5 prop:r>0.9', items[0], nowMs, opts), true);
+  assert.equal(completeSuite.evalAnkiSearch('prop:s<5 prop:d>7 prop:r<0.85', items[1], nowMs, opts), true);
+  assert.equal(completeSuite.evalAnkiSearch('mid:10001', items[0], nowMs, opts), true);
+  assert.equal(completeSuite.evalAnkiSearch('mid:10001', items[2], nowMs, opts), false);
+
+  assert.equal(completeSuite.evalAnkiSearch('is:buried-sibling', items[1], nowMs, opts), true);
+  assert.equal(completeSuite.evalAnkiSearch('is:buried-manually', items[1], nowMs, opts), false);
+  assert.equal(completeSuite.evalAnkiSearch('is:buried-manually', items[2], nowMs, opts), true);
+  assert.equal(completeSuite.evalAnkiSearch('is:buried-sibling', items[2], nowMs, opts), false);
+
+  // dupe: via filterCardsWithAnkiSearch
+  const duped = completeSuite.filterCardsWithAnkiSearch(items, 'dupe:Front', nowMs, opts);
+  assert.deepEqual(JSON.parse(JSON.stringify(duped.map((x) => x.card.id))), [1, 2]);
+
+  // Malformed predicates must fail validation cleanly
+  assert.equal(completeSuite.validateAnkiSearch('rated:1:9').valid, false);
+  assert.equal(completeSuite.validateAnkiSearch('introduced:abc').valid, false);
+  assert.equal(completeSuite.validateAnkiSearch('mid:notnum').valid, false);
+  assert.equal(completeSuite.validateAnkiSearch('is:nonexistent').valid, false);
+  assert.equal(completeSuite.validateAnkiSearch('prop:s>10 rated:2:3 introduced:5 mid:10001 is:buried-sibling dupe:Front').valid, true);
+});
+
+test('P1.4 Rich editing helpers: insertNextClozeTag, sticky field preservation, and stripHtmlToPlainText', () => {
+  const c1 = powerFeatures.insertNextClozeTag('The quick brown fox', 4, 9);
+  assert.equal(c1.value, 'The {{c1::quick}} brown fox');
+  assert.equal(c1.clozeNum, 1);
+
+  const c2 = powerFeatures.insertNextClozeTag(c1.value, 18, 23);
+  assert.equal(c2.value, 'The {{c1::quick}} {{c2::brown}} fox');
+  assert.equal(c2.clozeNum, 2);
+
+  const nextVals = powerFeatures.getNextFieldValuesWithSticky(
+    { id: 10, flds: [{ name: 'Chapter' }, { name: 'Question' }, { name: 'Answer' }] },
+    ['Ch. 3', 'What is ATP?', 'Energy currency'],
+    { '10:0': true }
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(nextVals)), ['Ch. 3', '', '']);
+
+  assert.equal(powerFeatures.stripHtmlToPlainText('<div><b>Hello</b> &amp; <i>World</i><br>Line 2</div>'), 'Hello & World\nLine 2');
+});
+
 

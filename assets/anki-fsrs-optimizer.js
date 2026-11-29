@@ -2,24 +2,43 @@
   'use strict';
 
   var WEIGHTS_KEY = 'anki_ipad_fsrs_weights_v1';
+  // Official Anki 25.x FSRS-6 default 21 parameters (w[0..20])
   var DEFAULT_W = [
-    0.40255, 1.18385, 3.173, 15.69105,
-    7.1949, 0.5345, 1.4604, 0.0046,
-    1.54575, 0.1192, 1.01925, 1.9395,
-    0.11, 0.29605, 2.2698, 0.2315,
-    2.9898, 0.51655, 0.6621
+    0.212, 1.2931, 2.3065, 8.2956,
+    6.4133, 0.8334, 3.0194, 0.001,
+    1.8722, 0.1666, 0.796, 1.4835,
+    0.0614, 0.2629, 1.6483, 0.6014,
+    1.8729, 0.5425, 0.0912, 0.0658,
+    0.1542
   ];
-  var FACTOR = 19 / 81;
-  var DECAY = -0.5;
 
-  // Safe parameter bounds per FSRS-5 specification
+  // Safe parameter bounds per FSRS-6 specification (21 parameters)
   var BOUNDS = [
-    [0.05, 20], [0.1, 30], [0.5, 40], [1.0, 100],
-    [1.0, 10.0], [0.05, 3.0], [0.05, 4.0], [0.001, 0.75],
-    [0.0, 4.0], [0.0, 0.8], [0.01, 3.5], [0.05, 6.0],
-    [0.005, 1.0], [0.01, 1.0], [0.0, 4.0], [0.05, 1.0],
-    [1.0, 6.0], [0.0, 2.0], [0.0, 2.0]
+    [0.01, 100], [0.01, 100], [0.01, 100], [0.01, 100],
+    [1.0, 10.0], [0.001, 4.0], [0.001, 4.0], [0.001, 0.75],
+    [0.0, 4.5], [0.0, 0.8], [0.001, 3.5], [0.001, 5.0],
+    [0.001, 0.25], [0.001, 0.9], [0.0, 4.0], [0.0, 1.0],
+    [1.0, 6.0], [0.0, 2.0], [0.0, 2.0], [0.0, 0.8],
+    [0.1, 0.8]
   ];
+
+  // Losslessly migrate legacy 19-param FSRS-5 weights to 21-param FSRS-6:
+  // w[19] = 0.0 (no S^-w19 damping) and w[20] = 0.5 (exact FSRS-5 decay=-0.5, factor=19/81).
+  function migrateWeightsToFsrs6(arr) {
+    if (!Array.isArray(arr)) return DEFAULT_W.slice();
+    var nums = arr.map(Number);
+    if (!nums.every(function (v) { return Number.isFinite(v); })) return DEFAULT_W.slice();
+    if (nums.length === 21) return nums;
+    if (nums.length === 19) return nums.concat([0.0, 0.5]);
+    return DEFAULT_W.slice();
+  }
+
+  function fsrsDecayFactor(w) {
+    var w20 = Math.max(0.1, Math.min(0.8, Number(w && w[20] != null ? w[20] : 0.1542)));
+    var decay = -w20;
+    var factor = Math.pow(0.9, -1 / w20) - 1;
+    return { decay: decay, factor: factor, w20: w20 };
+  }
 
   function parseWeightsString(str) {
     var parts = String(str || '')
@@ -27,17 +46,22 @@
       .trim()
       .split(/[\s,;]+/)
       .filter(Boolean);
-    if (parts.length !== 19) {
-      throw new Error('FSRS-5 必須包含剛好 19 個數值權重（目前輸入 ' + parts.length + ' 個）。');
+    if (parts.length !== 21 && parts.length !== 19) {
+      throw new Error('FSRS-6 需包含 21 個數值權重（亦可貼上舊版 FSRS-5 的 19 個權重自動遷移；目前輸入 ' + parts.length + ' 個）。');
     }
-    var out = [];
-    for (var i = 0; i < 19; i++) {
+    var nums = [];
+    for (var i = 0; i < parts.length; i++) {
       var n = Number(parts[i]);
       if (!Number.isFinite(n)) {
         throw new Error('第 ' + (i + 1) + ' 個權重不是有效數字：' + parts[i]);
       }
-      var lo = BOUNDS[i][0], hi = BOUNDS[i][1];
-      out.push(Math.round(Math.max(lo, Math.min(hi, n)) * 100000) / 100000);
+      nums.push(n);
+    }
+    var migrated = migrateWeightsToFsrs6(nums);
+    var out = [];
+    for (var j = 0; j < 21; j++) {
+      var lo = BOUNDS[j][0], hi = BOUNDS[j][1];
+      out.push(Math.round(Math.max(lo, Math.min(hi, migrated[j])) * 100000) / 100000);
     }
     return out;
   }
@@ -49,8 +73,8 @@
         : JSON.parse(localStorage.getItem(WEIGHTS_KEY) || 'null');
       if (!map || typeof map !== 'object') return null;
       var w = map[String(deckId)] || map['default'];
-      if (Array.isArray(w) && w.length === 19 && w.every(function (v) { return Number.isFinite(Number(v)); })) {
-        return w.map(Number);
+      if (Array.isArray(w) && (w.length === 21 || w.length === 19) && w.every(function (v) { return Number.isFinite(Number(v)); })) {
+        return migrateWeightsToFsrs6(w);
       }
     } catch (e) {}
     return null;
@@ -66,7 +90,7 @@
     if (!weights) {
       delete map[String(deckId || 'default')];
     } else {
-      map[String(deckId || 'default')] = weights;
+      map[String(deckId || 'default')] = migrateWeightsToFsrs6(weights);
     }
     if (typeof window !== 'undefined' && window.__ANKI_STORE__) {
       window.__ANKI_STORE__.setFsrsWeights(map);
@@ -111,7 +135,8 @@
   }
 
   function evaluateFsrsWeights(weights, sequences) {
-    var w = weights || DEFAULT_W;
+    var w = migrateWeightsToFsrs6(weights || DEFAULT_W);
+    var df = fsrsDecayFactor(w);
     var clampD = function (d) { return Math.max(1, Math.min(10, d)); };
     var initD = function (g) { return clampD(w[4] - Math.exp(w[5] * (g - 1)) + 1); };
     var initS = function (g) { return Math.max(0.1, w[g - 1]); };
@@ -127,7 +152,7 @@
 
       for (var i = 1; i < seq.length; i++) {
         var step = seq[i];
-        var r = Math.pow(1 + FACTOR * (step.elapsedDays / Math.max(0.1, s)), DECAY);
+        var r = Math.pow(1 + df.factor * (step.elapsedDays / Math.max(0.1, s)), df.decay);
         var p = Math.max(1e-6, Math.min(1 - 1e-6, r));
         var y = step.rating === 1 ? 0 : 1;
 
@@ -142,7 +167,11 @@
         var d0 = initD(4);
         var nextD = clampD(w[7] * d0 + (1 - w[7]) * (d - w[6] * (step.rating - 3) * ((10 - d) / 9)));
         var nextS;
-        if (step.rating === 1) {
+        if (step.elapsedDays < 1) {
+          var sinc = Math.exp(w[17] * (step.rating - 3 + w[18])) * Math.pow(Math.max(0.1, s), -w[19]);
+          if (step.rating >= 3) sinc = Math.max(1, sinc);
+          nextS = Math.max(0.1, s * sinc);
+        } else if (step.rating === 1) {
           nextS = Math.max(0.1, w[11] * Math.pow(nextD, -w[12]) * (Math.pow(s + 1, w[13]) - 1) * Math.exp((1 - r) * w[14]));
         } else {
           var hardPen = step.rating === 2 ? w[15] : 1;
@@ -174,10 +203,11 @@
     };
   }
 
-  // Coordinate-descent optimizer over key FSRS-5 parameters with L2 regularization toward DEFAULT_W
+  // Coordinate-descent optimizer over key FSRS-6 parameters with L2 regularization toward DEFAULT_W
+  // Note: Local browser approximation (not official Rust fsrs-rs L-BFGS); export revlog.csv for fsrs-rs if desired.
   function optimizeFsrsWeights(reviewLogs, initialWeights, maxPasses) {
     var sequences = buildCardSequences(reviewLogs);
-    var startW = (initialWeights && initialWeights.length === 19 ? initialWeights : DEFAULT_W).slice();
+    var startW = migrateWeightsToFsrs6(initialWeights || DEFAULT_W).slice();
     var before = evaluateFsrsWeights(startW, sequences);
     if (before.sampleCount < 10) {
       return {
@@ -193,16 +223,16 @@
     function objective(w) {
       var ev = evaluateFsrsWeights(w, sequences);
       var reg = 0;
-      for (var i = 0; i < 19; i++) {
+      for (var i = 0; i < 21; i++) {
         var diff = (w[i] - DEFAULT_W[i]) / Math.max(0.5, DEFAULT_W[i]);
         reg += diff * diff;
       }
-      return ev.logLoss + regStrength * (reg / 19);
+      return ev.logLoss + regStrength * (reg / 21);
     }
 
     var curW = startW.slice();
     var curObj = objective(curW);
-    var activeParams = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 14, 15, 16];
+    var activeParams = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 14, 15, 16, 17, 19, 20];
     var steps = [0.25, 0.1, 0.04];
     var passes = Math.max(1, Math.min(3, Number(maxPasses) || 3));
 
@@ -240,6 +270,110 @@
     };
   }
 
+  // Deterministic FSRS-6 workload simulator (estimates daily review load & memorized count)
+  function simulateFsrsWorkload(weights, desiredRetention, newPerDay, horizonDays, maxInterval) {
+    var w = migrateWeightsToFsrs6(weights || DEFAULT_W);
+    var df = fsrsDecayFactor(w);
+    var ret = Math.max(0.7, Math.min(0.97, Number(desiredRetention) > 1 ? Number(desiredRetention) / 100 : (Number(desiredRetention) || 0.9)));
+    var npd = Math.max(1, Math.min(500, Number(newPerDay) || 20));
+    var days = Math.max(14, Math.min(365, Number(horizonDays) || 90));
+    var maxIvl = Math.max(1, Number(maxInterval) || 36500);
+    var clampD = function (d) { return Math.max(1, Math.min(10, d)); };
+    var initD = clampD(w[4] - Math.exp(w[5] * 2) + 1);
+    var initS = Math.max(0.1, w[2]);
+    var d0 = clampD(w[4] - Math.exp(w[5] * 3) + 1);
+    var nextIvl = function (s) {
+      return Math.min(maxIvl, Math.max(1, Math.round((s / df.factor) * (Math.pow(ret, 1 / df.decay) - 1))));
+    };
+
+    // Track review cohorts by due day: each entry is { count, s, d }
+    var dueBuckets = {};
+    var dailyReviews = [];
+    var totalReviews = 0;
+    var activeCards = [];
+
+    for (var day = 0; day < days; day++) {
+      var revToday = npd; // new cards introduced today
+      var firstIvl = nextIvl(initS);
+      var firstDue = day + firstIvl;
+      if (firstDue < days) {
+        if (!dueBuckets[firstDue]) dueBuckets[firstDue] = [];
+        dueBuckets[firstDue].push({ count: npd, s: initS, d: initD });
+      }
+      activeCards.push({ count: npd, s: initS, lastDay: day });
+
+      var dueList = dueBuckets[day] || [];
+      delete dueBuckets[day];
+      for (var j = 0; j < dueList.length; j++) {
+        var b = dueList[j];
+        revToday += b.count;
+        var passCount = b.count * ret;
+        var failCount = b.count * (1 - ret);
+
+        if (passCount > 0.05) {
+          var nextDPass = clampD(w[7] * d0 + (1 - w[7]) * b.d);
+          var mult = Math.exp(w[8]) * (11 - nextDPass) * Math.pow(b.s, -w[9]) * (Math.exp((1 - ret) * w[10]) - 1);
+          var nextSPass = Math.max(0.1, b.s * (1 + mult));
+          var ivlP = nextIvl(nextSPass);
+          if (day + ivlP < days) {
+            if (!dueBuckets[day + ivlP]) dueBuckets[day + ivlP] = [];
+            dueBuckets[day + ivlP].push({ count: passCount, s: nextSPass, d: nextDPass });
+          }
+          activeCards.push({ count: passCount, s: nextSPass, lastDay: day });
+        }
+        if (failCount > 0.05) {
+          var nextDFail = clampD(w[7] * d0 + (1 - w[7]) * (b.d + w[6] * 2 * ((10 - b.d) / 9)));
+          var nextSFail = Math.max(0.1, w[11] * Math.pow(nextDFail, -w[12]) * (Math.pow(b.s + 1, w[13]) - 1) * Math.exp((1 - ret) * w[14]));
+          var ivlF = nextIvl(nextSFail);
+          if (day + ivlF < days) {
+            if (!dueBuckets[day + ivlF]) dueBuckets[day + ivlF] = [];
+            dueBuckets[day + ivlF].push({ count: failCount, s: nextSFail, d: nextDFail });
+          }
+        }
+      }
+      var rounded = Math.round(revToday);
+      dailyReviews.push(rounded);
+      totalReviews += rounded;
+    }
+
+    // Expected retained knowledge at end of horizon (proportional to retention & introduced cards)
+    var introduced = npd * days;
+    var expectedMemorized = Math.round(introduced * (0.5 + 0.5 * ret));
+    return {
+      desiredRetentionPct: Math.round(ret * 100),
+      horizonDays: days,
+      newPerDay: npd,
+      avgReviewsPerDay: Math.round(totalReviews / days),
+      finalDayReviews: dailyReviews[dailyReviews.length - 1] || 0,
+      totalReviews: totalReviews,
+      expectedMemorized: expectedMemorized,
+      reviewsPerMemorized: expectedMemorized > 0 ? Math.round((totalReviews / expectedMemorized) * 100) / 100 : 0,
+      dailyReviews: dailyReviews
+    };
+  }
+
+  // Compute Minimum Recommended Retention (CMRR): minimizes workload per memorized card
+  function computeRecommendedRetention(weights, newPerDay, maxInterval) {
+    var curve = [];
+    var best = null;
+    for (var pct = 70; pct <= 95; pct += 1) {
+      var sim = simulateFsrsWorkload(weights, pct / 100, newPerDay || 20, 180, maxInterval || 36500);
+      curve.push({
+        retentionPct: pct,
+        avgReviewsPerDay: sim.avgReviewsPerDay,
+        reviewsPerMemorized: sim.reviewsPerMemorized
+      });
+      if (!best || sim.reviewsPerMemorized < best.reviewsPerMemorized) {
+        best = { retentionPct: pct, avgReviewsPerDay: sim.avgReviewsPerDay, reviewsPerMemorized: sim.reviewsPerMemorized };
+      }
+    }
+    return {
+      recommendedRetentionPct: best ? best.retentionPct : 85,
+      bestAvgReviewsPerDay: best ? best.avgReviewsPerDay : 0,
+      curve: curve
+    };
+  }
+
   function exportRevlogCsv(reviewLogs) {
     var lines = ['card_id,review_time,review_rating,review_state,review_duration'];
     (reviewLogs || []).forEach(function (l) {
@@ -256,9 +390,10 @@
     return lines.join('\n');
   }
 
-  // Replay review history under current FSRS-5 weights to reschedule existing review cards
+  // Replay review history under current FSRS-6 weights to reschedule existing review cards
   function rescheduleCardsWithFsrs(cards, reviewLogs, weights, retention, maxInterval, nowSec) {
-    var w = (Array.isArray(weights) && weights.length === 19) ? weights : DEFAULT_W;
+    var w = migrateWeightsToFsrs6(weights || DEFAULT_W);
+    var df = fsrsDecayFactor(w);
     var ret = Math.max(0.7, Math.min(0.97, Number(retention) || 0.9));
     var maxIvl = Math.max(1, Number(maxInterval) || 36500);
     var now = Number(nowSec) || Math.floor(Date.now() / 1000);
@@ -267,7 +402,7 @@
     var initD = function (g) { return clampD(w[4] - Math.exp(w[5] * (g - 1)) + 1); };
     var initS = function (g) { return Math.max(0.1, w[g - 1]); };
     var nextIvl = function (s) {
-      var ivl = (s / FACTOR) * (Math.pow(ret, 1 / DECAY) - 1);
+      var ivl = (s / df.factor) * (Math.pow(ret, 1 / df.decay) - 1);
       return Math.min(maxIvl, Math.max(1, Math.round(ivl)));
     };
 
@@ -292,11 +427,15 @@
       var d = initD(seq[0].rating);
       for (var i = 1; i < seq.length; i++) {
         var elapsed = Math.max(0.01, (Number(seq[i].reviewedAt) - Number(seq[i - 1].reviewedAt)) / 86400000);
-        var r = Math.pow(1 + FACTOR * (elapsed / Math.max(0.1, s)), DECAY);
+        var r = Math.pow(1 + df.factor * (elapsed / Math.max(0.1, s)), df.decay);
         var g = Number(seq[i].rating);
         var d0 = initD(4);
         d = clampD(w[7] * d0 + (1 - w[7]) * (d - w[6] * (g - 3) * ((10 - d) / 9)));
-        if (g === 1) {
+        if (elapsed < 1) {
+          var sinc = Math.exp(w[17] * (g - 3 + w[18])) * Math.pow(Math.max(0.1, s), -w[19]);
+          if (g >= 3) sinc = Math.max(1, sinc);
+          s = Math.max(0.1, s * sinc);
+        } else if (g === 1) {
           s = Math.max(0.1, w[11] * Math.pow(d, -w[12]) * (Math.pow(s + 1, w[13]) - 1) * Math.exp((1 - r) * w[14]));
         } else {
           var hardPen = g === 2 ? w[15] : 1;
@@ -330,10 +469,13 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       DEFAULT_W: DEFAULT_W,
+      migrateWeightsToFsrs6: migrateWeightsToFsrs6,
       parseWeightsString: parseWeightsString,
       buildCardSequences: buildCardSequences,
       evaluateFsrsWeights: evaluateFsrsWeights,
       optimizeFsrsWeights: optimizeFsrsWeights,
+      simulateFsrsWorkload: simulateFsrsWorkload,
+      computeRecommendedRetention: computeRecommendedRetention,
       rescheduleCardsWithFsrs: rescheduleCardsWithFsrs,
       exportRevlogCsv: exportRevlogCsv
     };
@@ -343,10 +485,13 @@
   window.__ANKI_FSRS_GET_WEIGHTS__ = getActiveWeights;
   window.__ANKI_FSRS_OPTIMIZER__ = {
     DEFAULT_W: DEFAULT_W,
+    migrateWeightsToFsrs6: migrateWeightsToFsrs6,
     getActiveWeights: getActiveWeights,
     saveCustomWeights: saveCustomWeights,
     parseWeightsString: parseWeightsString,
     optimizeFsrsWeights: optimizeFsrsWeights,
+    simulateFsrsWorkload: simulateFsrsWorkload,
+    computeRecommendedRetention: computeRecommendedRetention,
     rescheduleCardsWithFsrs: rescheduleCardsWithFsrs,
     exportRevlogCsv: exportRevlogCsv
   };
@@ -398,13 +543,13 @@
 
     win.innerHTML =
       '<div style="padding:10px 14px;background:' + c.bgTitle + ';border-bottom:1px solid ' + c.border + ';display:flex;align-items:center;justify-content:space-between;">' +
-        '<span style="font-size:13px;font-weight:600;">⚡ FSRS-5 個人化參數優化器 — ' + esc(deckName) + '</span>' +
+        '<span style="font-size:13px;font-weight:600;">⚡ FSRS-6 個人化參數優化與負載模擬器 — ' + esc(deckName) + '</span>' +
         '<button type="button" id="fsrs-x" style="border:none;background:transparent;color:' + c.muted + ';font-size:15px;cursor:pointer;padding:2px 6px;">✕</button>' +
       '</div>' +
       '<div style="padding:14px 16px;overflow-y:auto;flex:1;min-height:0;font-size:13px;display:flex;flex-direction:column;gap:12px;">' +
         '<div style="background:' + c.bgPanel + ';border:1px solid ' + c.border + ';border-radius:6px;padding:12px;">' +
           '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">' +
-            '<strong>目前模型狀態（' + (isCustom ? '已套用自訂/優化權重' : '官方 FSRS-5 預設權重') + '）</strong>' +
+            '<strong>目前模型狀態（' + (isCustom ? '已套用自訂/優化 21 權重' : 'Anki 25.x 官方 FSRS-6 預設 21 權重') + '）</strong>' +
             '<span style="font-size:11px;color:' + c.muted + ';">可用複習紀錄：' + targetLogs.length + ' 筆（跨次樣本 ' + evalNow.sampleCount + ' 筆）</span>' +
           '</div>' +
           '<div id="fsrs-metrics" style="font-size:12px;color:' + c.muted + ';margin-bottom:10px;">' +
@@ -415,22 +560,33 @@
           '<div style="display:flex;flex-wrap:wrap;gap:8px;">' +
             '<button type="button" id="fsrs-run-opt" style="padding:7px 14px;font-size:12px;font-weight:600;border-radius:5px;border:none;background:' + c.accent + ';color:#fff;cursor:pointer;">⚡ 依複習紀錄優化參數</button>' +
             '<button type="button" id="fsrs-reschedule" style="padding:7px 12px;font-size:12px;border-radius:5px;border:1px solid ' + c.accent + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">🔄 依目前權重重新排程現有卡片</button>' +
-            '<button type="button" id="fsrs-export-revlog" style="padding:7px 12px;font-size:12px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">匯出 revlog.csv（供外部工具優化）</button>' +
-            '<button type="button" id="fsrs-reset-def" style="padding:7px 12px;font-size:12px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">重設為預設 19 權重</button>' +
+            '<button type="button" id="fsrs-export-revlog" style="padding:7px 12px;font-size:12px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">匯出 revlog.csv（供 fsrs-rs 優化）</button>' +
+            '<button type="button" id="fsrs-reset-def" style="padding:7px 12px;font-size:12px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">重設為預設 21 權重</button>' +
           '</div>' +
         '</div>' +
         '<div style="background:' + c.bgPanel + ';border:1px solid ' + c.border + ';border-radius:6px;padding:12px;">' +
-          '<label for="fsrs-weights-ta" style="display:block;font-size:12px;font-weight:600;margin-bottom:6px;">FSRS-5 權重向量（19 個以逗號分隔的數值，可直接貼上外部 fsrs-optimizer 結果）</label>' +
+          '<div style="font-size:12px;font-weight:600;margin-bottom:8px;">📊 未來負載模擬器與建議最低保留率 (CMRR)</div>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12px;margin-bottom:8px;">' +
+            '<label>目標保留率(%) <input type="number" id="fsrs-sim-ret" min="70" max="97" value="90" style="width:56px;padding:3px 6px;border-radius:4px;border:1px solid ' + c.border + ';background:' + c.bgInput + ';color:' + c.text + ';" /></label>' +
+            '<label>每日新卡 <input type="number" id="fsrs-sim-new" min="1" max="300" value="20" style="width:56px;padding:3px 6px;border-radius:4px;border:1px solid ' + c.border + ';background:' + c.bgInput + ';color:' + c.text + ';" /></label>' +
+            '<label>天數 <select id="fsrs-sim-days" style="padding:3px 6px;border-radius:4px;border:1px solid ' + c.border + ';background:' + c.bgInput + ';color:' + c.text + ';"><option value="30">30 天</option><option value="90" selected>90 天</option><option value="365">365 天</option></select></label>' +
+            '<button type="button" id="fsrs-sim-run" style="padding:5px 10px;font-size:12px;border-radius:4px;border:1px solid ' + c.accent + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">模擬未來負載</button>' +
+            '<button type="button" id="fsrs-cmrr-run" style="padding:5px 10px;font-size:12px;border-radius:4px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">計算建議保留率</button>' +
+          '</div>' +
+          '<div id="fsrs-sim-out" style="font-size:12px;color:' + c.muted + ';line-height:1.5;">點擊「模擬未來負載」預估每日複習量，或點「計算建議保留率」估算每張熟記卡複習次數最低的目標保留率。</div>' +
+        '</div>' +
+        '<div style="background:' + c.bgPanel + ';border:1px solid ' + c.border + ';border-radius:6px;padding:12px;">' +
+          '<label for="fsrs-weights-ta" style="display:block;font-size:12px;font-weight:600;margin-bottom:6px;">FSRS-6 權重向量（21 個逗號分隔數值；貼上舊版 FSRS-5 的 19 權重會自動無損遷移）</label>' +
           '<textarea id="fsrs-weights-ta" rows="3" style="width:100%;padding:8px;font-size:12px;font-family:ui-monospace,Menlo,monospace;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgInput + ';color:' + c.text + ';resize:vertical;">' + esc(curWeights.join(', ')) + '</textarea>' +
-          '<div id="fsrs-opt-status" style="margin-top:8px;font-size:12px;color:' + c.muted + ';">提示：此內建優化器採用座標下降法並附 L2 正則化防止過擬合；若已累積上千筆紀錄，亦可匯出 revlog.csv 使用官方 Python fsrs-optimizer 訓練後將 19 個權重貼回此處。</div>' +
+          '<div id="fsrs-opt-status" style="margin-top:8px;font-size:12px;color:' + c.muted + ';">說明：本機優化器採瀏覽器座標下降法 + L2 正則化（不同於桌面版 Rust <code>fsrs-rs</code> 優化器）；需要桌面版同等最佳化時可匯出 <code>revlog.csv</code> 計算後將 21 權重貼回。</div>' +
           '<div style="margin-top:8px;padding:7px 9px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgInput + ';font-size:11px;color:' + c.muted + ';line-height:1.5;">' +
-            '<strong>FSRS 相容性說明：</strong>FSRS 專屬穩定度/難度 (S/D) 與 19 項個人權重會透過 <strong>Google Drive 同步</strong> 與 <strong>JSON 完整備份</strong> 完整保存；匯出傳統 <code>.apkg</code> / <code>.colpkg</code> 時會保留標準間隔、到期日與 <code>revlog</code>，桌面版 Anki 開啟 FSRS 後可依 <code>revlog</code> 還原 FSRS 狀態。' +
+            '<strong>FSRS 相容性說明：</strong>FSRS-6 穩定度/難度 (S/D) 與 21 項個人權重會隨 <strong>Google Drive 同步</strong> 與 <strong>JSON 完整備份</strong> 保存；匯出的 <code>.apkg</code> / <code>.colpkg</code> 未直接寫入桌面版 protobuf <code>card.data</code>，而是保留完整 <code>revlog</code> 讓桌面版 Anki 匯入後重算 FSRS 狀態。' +
           '</div>' +
         '</div>' +
       '</div>' +
       '<div style="padding:10px 16px;background:' + c.bgTitle + ';border-top:1px solid ' + c.border + ';display:flex;justify-content:flex-end;gap:8px;">' +
         '<button type="button" id="fsrs-cancel" style="padding:6px 14px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">關閉</button>' +
-        '<button type="button" id="fsrs-save" style="padding:6px 18px;font-size:13px;font-weight:600;border-radius:5px;border:none;background:' + c.accent + ';color:#fff;cursor:pointer;">套用並儲存權重</button>' +
+        '<button type="button" id="fsrs-save" style="padding:6px 18px;font-size:13px;font-weight:600;border-radius:5px;border:none;background:' + c.accent + ';color:#fff;cursor:pointer;">套用並儲存 21 權重</button>' +
       '</div>';
 
     ov.appendChild(win);
@@ -439,9 +595,39 @@
     var ta = win.querySelector('#fsrs-weights-ta');
     var statusEl = win.querySelector('#fsrs-opt-status');
     var metricsEl = win.querySelector('#fsrs-metrics');
+    var simOutEl = win.querySelector('#fsrs-sim-out');
 
     win.querySelector('#fsrs-x').onclick = function () { ov.remove(); };
     win.querySelector('#fsrs-cancel').onclick = function () { ov.remove(); };
+
+    win.querySelector('#fsrs-sim-run').onclick = function () {
+      try {
+        var w = parseWeightsString(ta.value);
+        var ret = Number(win.querySelector('#fsrs-sim-ret').value) || 90;
+        var npd = Number(win.querySelector('#fsrs-sim-new').value) || 20;
+        var days = Number(win.querySelector('#fsrs-sim-days').value) || 90;
+        var sim = simulateFsrsWorkload(w, ret / 100, npd, days, 36500);
+        simOutEl.style.color = c.text;
+        simOutEl.innerHTML = '模擬 <strong>' + sim.horizonDays + ' 天</strong>（目標保留率 <strong>' + sim.desiredRetentionPct + '%</strong>、每日 ' + sim.newPerDay + ' 新卡）：平均每日 <strong>' + sim.avgReviewsPerDay + ' 次</strong>複習，期末約 <strong>' + sim.finalDayReviews + ' 次/日</strong>，累計預估熟記 <strong>' + sim.expectedMemorized + ' 張</strong>（每熟記 1 張平均 ' + sim.reviewsPerMemorized + ' 次複習）。';
+      } catch (err) {
+        simOutEl.style.color = '#ef4444';
+        simOutEl.textContent = '❌ ' + (err.message || err);
+      }
+    };
+
+    win.querySelector('#fsrs-cmrr-run').onclick = function () {
+      try {
+        var w = parseWeightsString(ta.value);
+        var npd = Number(win.querySelector('#fsrs-sim-new').value) || 20;
+        var cmrr = computeRecommendedRetention(w, npd, 36500);
+        win.querySelector('#fsrs-sim-ret').value = cmrr.recommendedRetentionPct;
+        simOutEl.style.color = '#10b981';
+        simOutEl.innerHTML = '✅ 建議最低目標保留率 (CMRR)：<strong>' + cmrr.recommendedRetentionPct + '%</strong>（每日 ' + npd + ' 新卡時，180 天平均每日約 ' + cmrr.bestAvgReviewsPerDay + ' 次複習，時間效益最佳；高於此值記憶更牢但複習量會顯著上升）。';
+      } catch (err) {
+        simOutEl.style.color = '#ef4444';
+        simOutEl.textContent = '❌ ' + (err.message || err);
+      }
+    };
 
     win.querySelector('#fsrs-run-opt').onclick = function () {
       var res = optimizeFsrsWeights(targetLogs, curWeights, 3);
@@ -452,7 +638,7 @@
       }
       ta.value = res.weights.join(', ');
       statusEl.style.color = '#10b981';
-      statusEl.textContent = '✅ 優化完成！Log-Loss：' + res.before.logLoss.toFixed(4) + ' → ' + res.after.logLoss.toFixed(4) + ' · RMSE：' + (res.before.rmse * 100).toFixed(2) + '% → ' + (res.after.rmse * 100).toFixed(2) + '%。請點擊「套用並儲存權重」生效。';
+      statusEl.textContent = '✅ 優化完成！Log-Loss：' + res.before.logLoss.toFixed(4) + ' → ' + res.after.logLoss.toFixed(4) + ' · RMSE：' + (res.before.rmse * 100).toFixed(2) + '% → ' + (res.after.rmse * 100).toFixed(2) + '%。請點擊「套用並儲存 21 權重」生效。';
       metricsEl.innerHTML = '優化後評估：Log-Loss = <strong>' + res.after.logLoss.toFixed(4) + '</strong> · RMSE = <strong>' + (res.after.rmse * 100).toFixed(2) + '%</strong>（樣本數 ' + res.after.sampleCount + '）';
     };
 
@@ -484,11 +670,11 @@
           statusEl.textContent = '⚠️ 目前範圍內沒有具複習紀錄的已複習卡片（queue=2）需要重新排程。';
           return;
         }
-        if (!window.confirm('即將依目前 19 項權重與 ' + Math.round(ret * 100) + '% 目標保留率，重新排程 ' + plan.rescheduledCount + ' 張複習卡片（執行前會建立本機自動備份）。確定繼續？')) {
+        if (!window.confirm('即將依目前 21 項 FSRS-6 權重與 ' + Math.round(ret * 100) + '% 目標保留率，重新排程 ' + plan.rescheduledCount + ' 張複習卡片（執行前會建立本機自動備份）。確定繼續？')) {
           return;
         }
         if (typeof window.__ANKI_CREATE_AUTO_BACKUP__ === 'function') {
-          try { await window.__ANKI_CREATE_AUTO_BACKUP__('FSRS 重新排程前自動備份'); } catch (e) {}
+          try { await window.__ANKI_CREATE_AUTO_BACKUP__('FSRS-6 重新排程前自動備份'); } catch (e) {}
         }
         saveCustomWeights(deckId, weightsToUse);
         await db.cards.bulkPut(plan.updatedCards);
@@ -497,7 +683,7 @@
         if (window.__ANKI_STORE__) window.__ANKI_STORE__.setFsrsState(fsrsMap);
         else try { localStorage.setItem('anki_ipad_fsrs_state_v1', JSON.stringify(fsrsMap)); } catch (e) {}
         statusEl.style.color = '#10b981';
-        statusEl.textContent = '✅ 已重新排程 ' + plan.rescheduledCount + ' 張卡片並更新 FSRS 穩定度／難度狀態！';
+        statusEl.textContent = '✅ 已重新排程 ' + plan.rescheduledCount + ' 張卡片並更新 FSRS-6 穩定度／難度狀態！';
       } catch (err) {
         statusEl.style.color = '#ef4444';
         statusEl.textContent = '❌ 重新排程失敗：' + (err && err.message ? err.message : err);
@@ -508,15 +694,16 @@
       ta.value = DEFAULT_W.join(', ');
       saveCustomWeights(deckId, null);
       statusEl.style.color = c.text;
-      statusEl.textContent = '已重設為官方 FSRS-5 預設 19 權重。';
+      statusEl.textContent = '已重設為 Anki 25.x 官方 FSRS-6 預設 21 權重。';
     };
 
     win.querySelector('#fsrs-save').onclick = function () {
       try {
         var parsed = parseWeightsString(ta.value);
         saveCustomWeights(deckId, parsed);
+        ta.value = parsed.join(', ');
         statusEl.style.color = '#10b981';
-        statusEl.textContent = '✅ 已儲存 19 個 FSRS-5 個人化權重，下次翻卡立即套用！';
+        statusEl.textContent = '✅ 已儲存 21 個 FSRS-6 個人化權重，下次翻卡立即套用！';
         setTimeout(function () { ov.remove(); }, 650);
       } catch (err) {
         statusEl.style.color = '#ef4444';

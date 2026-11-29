@@ -41,13 +41,15 @@
 
   var PURIFY_CONFIG = {
     USE_PROFILES: { html: true, svg: true, mathMl: true },
-    ADD_TAGS: ['audio', 'source', 'ruby', 'rt', 'rp', 'mark', 'kbd', 'details', 'summary'],
+    ADD_TAGS: ['audio', 'source', 'ruby', 'rt', 'rp', 'mark', 'kbd', 'details', 'summary', 'input'],
     ADD_ATTR: [
-      'controls', 'preload', 'autoplay', 'data-sound', 'data-tts-text', 'data-tts-lang',
-      'data-cloze', 'data-io-mask', 'data-io-idx', 'aria-label', 'aria-hidden', 'role', 'tabindex', 'target', 'rel'
+      'controls', 'preload', 'autoplay', 'data-sound', 'data-sound-url', 'data-tts-text', 'data-tts-lang',
+      'data-cloze', 'data-io-mask', 'data-io-idx', 'data-expected', 'data-type-field',
+      'placeholder', 'autocomplete', 'autocorrect', 'autocapitalize', 'spellcheck',
+      'aria-label', 'aria-hidden', 'role', 'tabindex', 'target', 'rel'
     ],
     FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'applet', 'base', 'meta', 'link', 'form'],
-    FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onanimationstart', 'formaction'],
+    FORBID_ATTR: ['onerror', 'onload', 'onclick', 'oninput', 'onchange', 'onkeydown', 'onkeyup', 'onmouseover', 'onfocus', 'onanimationstart', 'formaction'],
     ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|blob):|data:(?:image\/(?:png|jpeg|jpg|gif|webp|avif)|audio\/(?:mpeg|mp3|ogg|wav|webm|mp4|aac));|[./#]|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i
   };
 

@@ -255,11 +255,11 @@
           '<div>' +
             '<label for="ex-fmt" style="display:block;font-size:12px;color:' + c.muted + ';margin-bottom:4px;">匯出格式</label>' +
             '<select id="ex-fmt" style="' + inp + '">' +
-              '<option value="colpkg">Anki 集合封存檔 (*.colpkg) — 桌面版 Anki 25.x 無損交換（含 due 日數換算、dconf 與 revlog）</option>' +
-              '<option value="apkg">Anki 牌組套件 (*.apkg) — 單一／全部牌組</option>' +
+              '<option value="colpkg">Anki 集合封存檔 (*.colpkg) — Anki 2.1+ 相容 SQLite（collection.anki21 / anki2，含 due 日數、dconf 與 revlog）</option>' +
+              '<option value="apkg">Anki 牌組套件 (*.apkg) — 單一／全部牌組（collection.anki21 / anki2）</option>' +
               '<option value="txt"' + (selectedNoteIds ? ' selected' : '') + '>純文字筆記 (*.txt / TSV) — 含官方 #separator:tab / #html 標頭</option>' +
               '<option value="csv_cards">卡片明細試算表 (*.csv) — 含每張卡之排程間隔、複習次數與旗標</option>' +
-              '<option value="json">本機完整備份 (*.json) — 含 FSRS 權重、狀態、選項與內嵌媒體</option>' +
+              '<option value="json">本機完整備份 (*.json) — 含 FSRS-6 S/D 狀態、21 項權重、選項與內嵌媒體</option>' +
             '</select>' +
           '</div>' +
           '<div id="ex-deck-row" style="' + (selectedNoteIds ? 'display:none;' : '') + '">' +
@@ -280,13 +280,13 @@
           '</div>' +
         '</div>' +
         '<div style="background:' + c.bgPanel + ';border:1px solid ' + c.border + ';border-radius:6px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;">' +
-          '<div style="font-size:12px;font-weight:600;">🔁 桌面版 Anki 無損雙向交換（.colpkg / .apkg 合併匯入）</div>' +
-          '<div style="font-size:11px;color:' + c.muted + ';line-height:1.5;">從桌面版 Anki 匯出 <code>.colpkg</code> 或 <code>.apkg</code>（支援 <code>anki21b</code> zstd 壓縮）後直接在此合併：系統會依 <code>guid</code> 去重、自動轉換桌面 <code>due</code> 日數與 <code>dconf</code> 牌組選項，並從 <code>revlog</code> 回放還原 FSRS 記憶狀態（匯入前自動建立本機備份）。</div>' +
+          '<div style="font-size:12px;font-weight:600;">🔁 桌面版 Anki 雙向交換（.colpkg / .apkg 合併匯入）</div>' +
+          '<div style="font-size:11px;color:' + c.muted + ';line-height:1.5;">從桌面版 Anki 匯出 <code>.colpkg</code> 或 <code>.apkg</code>（匯入支援 <code>anki21b</code> zstd 解壓與 <code>anki21/anki2</code>）後直接在此合併：依 <code>guid</code> 去重、轉換 <code>due</code> 日數與 <code>dconf</code>，並自 <code>revlog</code> 重算 FSRS 記憶狀態（匯入前自動建立本機備份）。</div>' +
           '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
             '<label style="padding:6px 12px;font-size:12px;border-radius:5px;border:1px solid ' + c.accent + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;display:inline-flex;align-items:center;">📥 選擇桌面版 .colpkg / .apkg 合併匯入<input type="file" id="ex-desktop-import" accept=".apkg,.colpkg" style="display:none;" /></label>' +
           '</div>' +
         '</div>' +
-        '<div id="ex-status" style="padding:9px 12px;border-radius:6px;background:' + c.bgPanel + ';border:1px solid ' + c.border + ';font-size:12px;color:' + c.muted + ';">說明：匯出 .colpkg / .apkg 時已自動將篩選牌組卡片歸屬回原牌組（零重複卡），並將複習卡 due 轉為桌面版標準日數。</div>' +
+        '<div id="ex-status" style="padding:9px 12px;border-radius:6px;background:' + c.bgPanel + ';border:1px solid ' + c.border + ';font-size:12px;color:' + c.muted + ';">說明：匯出 <code>.colpkg / .apkg</code> 採 Anki 2.1 相容 SQLite（同時寫入 <code>collection.anki21</code> 與 <code>collection.anki2</code>，非 zstd <code>anki21b</code>），自動歸還篩選牌組原卡並將 due 轉為標準日數；桌面版匯入後可依 <code>revlog</code> 重算 FSRS（完整 FSRS-6 S/D 快照另存於 JSON 與 Google Drive）。</div>' +
       '</div>' +
       '<div style="padding:10px 16px;background:' + c.bgTitle + ';border-top:1px solid ' + c.border + ';display:flex;justify-content:flex-end;gap:8px;">' +
         '<button type="button" id="ex-cancel" style="padding:6px 14px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">取消</button>' +
