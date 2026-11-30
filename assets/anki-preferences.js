@@ -51,15 +51,29 @@
     svelteNoteEditor: false
   };
 
+  var LEGACY_PREF_KEY = 'anki_ipad_prefs_v1';
+
   function loadPrefs() {
     var merged = Object.assign({}, DEFAULTS);
     try {
       var raw = localStorage.getItem(PREF_KEY);
+      var legacyRaw = localStorage.getItem(LEGACY_PREF_KEY);
+      if (legacyRaw) {
+        try {
+          var legacyParsed = JSON.parse(legacyRaw);
+          if (legacyParsed && typeof legacyParsed === 'object') {
+            Object.assign(merged, legacyParsed);
+          }
+        } catch (le) {}
+        try { localStorage.removeItem(LEGACY_PREF_KEY); } catch (re) {}
+      }
       if (raw) {
         var parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
           Object.assign(merged, parsed);
         }
+      } else if (legacyRaw) {
+        try { localStorage.setItem(PREF_KEY, JSON.stringify(merged)); } catch (se) {}
       }
     } catch (e) {}
     return merged;
@@ -68,6 +82,7 @@
   function savePrefs(p) {
     try {
       localStorage.setItem(PREF_KEY, JSON.stringify(p));
+      try { localStorage.removeItem(LEGACY_PREF_KEY); } catch (re) {}
     } catch (e) {}
   }
 
@@ -220,10 +235,9 @@
       if (activeTab === 'appearance') {
         bodyHtml =
           fieldset('一般',
-            row('語言',
-              '<select data-pref-sel="language" style="' + inputStyle + '">' +
-                '<option value="zh-TW" ' + (prefs.language === 'zh-TW' ? 'selected' : '') + '>繁體中文</option>' +
-                '<option value="en" ' + (prefs.language === 'en' ? 'selected' : '') + '>English</option>' +
+            row('語言 <span style="font-size:11px;color:' + muted + ';">(僅支援繁體中文)</span>',
+              '<select disabled data-pref-sel="language" style="' + inputStyle + ';opacity:0.65;cursor:not-allowed;">' +
+                '<option value="zh-TW" selected>繁體中文（目前僅支援繁體中文）</option>' +
               '</select>'
             ) +
             row('視訊驅動程式 <span style="font-size:11px;color:' + muted + ';">(桌面版專屬)</span>',
@@ -482,6 +496,18 @@
   }
 
   window.__ANKI_OPEN_PREFS__ = openPreferencesModal;
+  window.__ANKI_PREFS_API__ = {
+    key: PREF_KEY,
+    defaults: DEFAULTS,
+    load: loadPrefs,
+    save: function (p) {
+      var merged = Object.assign({}, DEFAULTS, loadPrefs(), p || {});
+      savePrefs(merged);
+      applyPrefs(merged);
+      return merged;
+    },
+    apply: applyPrefs
+  };
 
   // Global Ctrl+P shortcut (official Anki Preferences shortcut) & custom review rating keys
   window.addEventListener('keydown', function (e) {

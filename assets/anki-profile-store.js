@@ -126,21 +126,25 @@
       }
       var cid = nextId++;
       deckConfMap[String(dk.id)] = cid;
+      var retention = Number(o.fsrsRetention != null ? o.fsrsRetention : (o.desiredRetention != null ? o.desiredRetention : 0.90));
+      var autoplay = o.dontPlayAudioAuto !== undefined ? !o.dontPlayAudioAuto : (o.autoplayAudio !== false);
+      var showTimer = o.showOnScreenTimer !== undefined ? !!o.showOnScreenTimer : !!o.showAnswerTimer;
+      var revDay = Number(o.reviewsPerDay != null ? o.reviewsPerDay : (o.revPerDay != null ? o.revPerDay : 200));
       dconf[String(cid)] = {
         id: cid,
         name: (o.presetName || (dk.name + ' 選項')),
         mod: Math.floor(Date.now() / 1000),
         usn: -1,
         maxTaken: Number(o.maxAnswerSeconds || 60),
-        autoplay: o.autoplayAudio !== false,
-        timer: o.showAnswerTimer ? 1 : 0,
+        autoplay: autoplay,
+        timer: showTimer ? 1 : 0,
         replayq: true,
         new: {
           bury: o.buryNewSiblings !== false,
           delays: parseStepsToMinutes(o.learningSteps, [1, 10]),
           initialFactor: Math.round((Number(o.startingEase || 2.5)) * 1000),
           ints: [Number(o.graduatingInterval || 1), Number(o.easyInterval || 4), 7],
-          order: 1,
+          order: o.insertionOrder === 'random' ? 0 : 1,
           perDay: Number(o.newPerDay != null ? o.newPerDay : 20),
           separate: true
         },
@@ -152,7 +156,7 @@
           hardFactor: Number(o.hardIntervalFactor || 1.2),
           maxIvl: Number(o.maxInterval || 36500),
           minSpace: 1,
-          perDay: Number(o.revPerDay != null ? o.revPerDay : 200)
+          perDay: revDay
         },
         lapse: {
           delays: parseStepsToMinutes(o.relearningSteps, [10]),
@@ -162,8 +166,18 @@
           mult: Number(o.newIntervalAfterLapse || 0)
         },
         // Extension metadata preserved cleanly for lossless Anki iPad round-trips
-        fsrsEnabled: !!o.fsrsEnabled,
-        desiredRetention: Number(o.desiredRetention || 0.90)
+        fsrsEnabled: o.fsrsEnabled !== undefined ? !!o.fsrsEnabled : true,
+        desiredRetention: retention,
+        fsrsRetention: retention,
+        newReviewOrder: o.newReviewOrder || 'mix',
+        newIgnoreReviewLimit: !!o.newIgnoreReviewLimit,
+        buryInterdaySiblings: !!o.buryInterdaySiblings,
+        newGatherOrder: o.newGatherOrder || 'deck',
+        newSortOrder: o.newSortOrder || 'gather',
+        reviewSortOrder: o.reviewSortOrder || 'due_asc',
+        insertionOrder: o.insertionOrder === 'random' ? 'random' : 'sequential',
+        easyDays: Array.isArray(o.easyDays) && o.easyDays.length === 7 ? o.easyDays.slice() : [1, 1, 1, 1, 1, 1, 1],
+        fsrsWeights: Array.isArray(o.fsrsWeights) && (o.fsrsWeights.length === 19 || o.fsrsWeights.length === 21) ? o.fsrsWeights.slice() : undefined
       };
     });
 
@@ -179,9 +193,15 @@
       var conf = dconfObj[String(dk.conf)];
       if (!conf) return;
       var mappedDid = deckIdMap && deckIdMap.get ? (deckIdMap.get(Number(dk.id)) || Number(dk.id)) : Number(dk.id);
+      var ret = Number(conf.fsrsRetention != null ? conf.fsrsRetention : (conf.desiredRetention != null ? conf.desiredRetention : 0.90));
+      var autoplay = conf.autoplay !== false;
+      var showTimer = !!(conf.timer && Number(conf.timer) > 0);
+      var revDay = Number(conf.rev && conf.rev.perDay != null ? conf.rev.perDay : 200);
+      var insOrder = conf.insertionOrder || ((conf.new && conf.new.order === 0) ? 'random' : 'sequential');
       out[String(mappedDid)] = {
         newPerDay: Number(conf.new && conf.new.perDay != null ? conf.new.perDay : 20),
-        revPerDay: Number(conf.rev && conf.rev.perDay != null ? conf.rev.perDay : 200),
+        revPerDay: revDay,
+        reviewsPerDay: revDay,
         learningSteps: formatMinutesToSteps(conf.new && conf.new.delays, '1m 10m'),
         relearningSteps: formatMinutesToSteps(conf.lapse && conf.lapse.delays, '10m'),
         graduatingInterval: Number(conf.new && conf.new.ints && conf.new.ints[0] != null ? conf.new.ints[0] : 1),
@@ -194,13 +214,25 @@
         leechThreshold: Number(conf.lapse && conf.lapse.leechFails != null ? conf.lapse.leechFails : 8),
         leechAction: (conf.lapse && conf.lapse.leechAction === 1) ? 'tag' : 'suspend',
         fsrsEnabled: conf.fsrsEnabled !== undefined ? !!conf.fsrsEnabled : true,
-        desiredRetention: Number(conf.desiredRetention || 0.90),
+        desiredRetention: ret,
+        fsrsRetention: ret,
         maxInterval: Number(conf.rev && conf.rev.maxIvl != null ? conf.rev.maxIvl : 36500),
         buryNewSiblings: conf.new && conf.new.bury !== undefined ? !!conf.new.bury : true,
         buryRevSiblings: conf.rev && conf.rev.bury !== undefined ? !!conf.rev.bury : true,
-        showAnswerTimer: !!(conf.timer && Number(conf.timer) > 0),
+        buryInterdaySiblings: !!conf.buryInterdaySiblings,
+        newReviewOrder: conf.newReviewOrder || 'mix',
+        newIgnoreReviewLimit: !!conf.newIgnoreReviewLimit,
+        newGatherOrder: conf.newGatherOrder || 'deck',
+        newSortOrder: conf.newSortOrder || 'gather',
+        reviewSortOrder: conf.reviewSortOrder || 'due_asc',
+        insertionOrder: insOrder,
+        easyDays: Array.isArray(conf.easyDays) && conf.easyDays.length === 7 ? conf.easyDays.slice() : [1, 1, 1, 1, 1, 1, 1],
+        fsrsWeights: Array.isArray(conf.fsrsWeights) && (conf.fsrsWeights.length === 19 || conf.fsrsWeights.length === 21) ? conf.fsrsWeights.slice() : undefined,
+        showAnswerTimer: showTimer,
+        showOnScreenTimer: showTimer,
         maxAnswerSeconds: Number(conf.maxTaken || 60),
-        autoplayAudio: conf.autoplay !== false,
+        autoplayAudio: autoplay,
+        dontPlayAudioAuto: !autoplay,
         presetName: conf.name || 'Default'
       };
     });

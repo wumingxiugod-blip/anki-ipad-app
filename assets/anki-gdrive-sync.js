@@ -563,10 +563,30 @@
     return lastJson || { id: existingFileId || 'uploaded' };
   }
 
+  function resolveConflictItemAndBase(cf, choice, customFlds, baseNoteFldsMap, nowSec) {
+    var ts = Number.isFinite(Number(nowSec)) ? Number(nowSec) : Math.floor(Date.now() / 1000);
+    var nextBase = Object.assign({}, baseNoteFldsMap || {});
+    if (!cf) return { itemToWrite: null, baseNoteFlds: nextBase };
+    var itemToWrite = null;
+    if (choice === 'local' && cf.localCopy) {
+      itemToWrite = Object.assign({}, cf.localCopy, { mod: ts });
+    } else if (choice === 'remote' && cf.remoteCopy) {
+      itemToWrite = Object.assign({}, cf.remoteCopy, { mod: ts });
+    } else if (choice === 'merge' && cf.type === 'notes' && Array.isArray(customFlds)) {
+      var baseCopy = cf.localCopy || cf.remoteCopy || { id: Number(cf.id) || cf.id };
+      itemToWrite = Object.assign({}, baseCopy, { flds: customFlds.slice(), mod: ts });
+    }
+    if (itemToWrite && cf.type === 'notes' && itemToWrite.id != null && Array.isArray(itemToWrite.flds)) {
+      nextBase[String(itemToWrite.id)] = itemToWrite.flds.slice();
+    }
+    return { itemToWrite: itemToWrite, baseNoteFlds: nextBase };
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       mergeNoteFields3Way: mergeNoteFields3Way,
       mergeSyncSnapshots: mergeSyncSnapshots,
+      resolveConflictItemAndBase: resolveConflictItemAndBase,
       computeMediaSyncPlan: computeMediaSyncPlan,
       listAllDriveFilesPaginated: listAllDriveFilesPaginated,
       findFileInFolderPaginated: findFileInFolderPaginated,
@@ -930,8 +950,12 @@
       }
       if (snap.preferences && typeof snap.preferences === 'object') {
         try {
-          localStorage.setItem('anki_ipad_prefs_v1', JSON.stringify(snap.preferences));
-          window.__ANKI_PREFS__ = Object.assign({}, window.__ANKI_PREFS__ || {}, snap.preferences);
+          if (window.__ANKI_PREFS_API__ && typeof window.__ANKI_PREFS_API__.save === 'function') {
+            window.__ANKI_PREFS_API__.save(snap.preferences);
+          } else {
+            localStorage.setItem('anki_ipad_preferences_v1', JSON.stringify(snap.preferences));
+            window.__ANKI_PREFS__ = Object.assign({}, window.__ANKI_PREFS__ || {}, snap.preferences);
+          }
         } catch (e) {}
       }
       if (snap.addons && typeof snap.addons === 'object') {
@@ -1135,24 +1159,24 @@
     if (!cf) return false;
     var db = window.__ANKI_DB__;
     var nowSec = Math.floor(Date.now() / 1000);
-    if (db && cf.type && db[cf.type]) {
-      var itemToWrite = null;
-      if (choice === 'local' && cf.localCopy) {
-        itemToWrite = Object.assign({}, cf.localCopy, { mod: nowSec });
-      } else if (choice === 'remote' && cf.remoteCopy) {
-        itemToWrite = Object.assign({}, cf.remoteCopy, { mod: nowSec });
-      } else if (choice === 'merge' && cf.type === 'notes' && Array.isArray(customFlds)) {
-        var baseCopy = cf.localCopy || cf.remoteCopy || { id: Number(cf.id) || cf.id };
-        itemToWrite = Object.assign({}, baseCopy, { flds: customFlds, mod: nowSec });
+    var profId = (window.__ANKI_PROFILE__ && window.__ANKI_PROFILE__.id) || 'default';
+    var baseMap = loadBaseNoteFlds(profId);
+    var resolved = resolveConflictItemAndBase(cf, choice, customFlds, baseMap, nowSec);
+    if (db && cf.type && db[cf.type] && resolved.itemToWrite) {
+      window.__ANKI_GDRIVE_APPLYING__ = true;
+      try {
+        await db[cf.type].put(resolved.itemToWrite);
+      } finally {
+        window.__ANKI_GDRIVE_APPLYING__ = false;
       }
-      if (itemToWrite) {
-        window.__ANKI_GDRIVE_APPLYING__ = true;
+      if (cf.type === 'notes') {
         try {
-          await db[cf.type].put(itemToWrite);
-        } finally {
-          window.__ANKI_GDRIVE_APPLYING__ = false;
-        }
+          localStorage.setItem(BASE_FLDS_PREFIX + profId, JSON.stringify(resolved.baseNoteFlds));
+        } catch (e) {}
       }
+      try {
+        window.dispatchEvent(new CustomEvent('anki:db-changed', { detail: { source: 'gdrive-conflict-resolve', type: cf.type, id: resolved.itemToWrite.id } }));
+      } catch (e) {}
     }
     list.splice(conflictIdx, 1);
     saveConflicts(list);

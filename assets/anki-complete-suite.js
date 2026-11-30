@@ -247,7 +247,8 @@
   }
   function nextForgetS(d, s, r, w) {
     var wt = resolveWArg(w);
-    return Math.max(0.1, wt[11] * Math.pow(d, -wt[12]) * (Math.pow(s + 1, wt[13]) - 1) * Math.exp((1 - r) * wt[14]));
+    var raw = Math.max(0.1, wt[11] * Math.pow(d, -wt[12]) * (Math.pow(s + 1, wt[13]) - 1) * Math.exp((1 - r) * wt[14]));
+    return Math.min(Math.max(0.1, s), raw);
   }
   // Official FSRS-6 same-day short-term stability update using W[17], W[18], W[19]
   // Note: when migrated from 19-param FSRS-5, W[19]=0 so Math.pow(s, 0) === 1.
@@ -684,6 +685,19 @@
     return learnResult.concat(combined).slice(0, cap);
   }
 
+  // Compute home-screen New / Learning / Review counts aligned identically with buildStudyQueue
+  function computeDeckTodayCounts(cards, reviewLogs, deckOpts, prefs, nowMs) {
+    var queue = buildStudyQueue(cards, reviewLogs, deckOpts, prefs, nowMs, { limit: 100000 });
+    var newCount = 0, learnCount = 0, revCount = 0;
+    for (var i = 0; i < queue.length; i++) {
+      var q = queue[i].queue;
+      if (q === 0) newCount++;
+      else if (q === 1 || q === 3) learnCount++;
+      else if (q === 2) revCount++;
+    }
+    return { newCount: newCount, learnCount: learnCount, dueCount: revCount, revCount: revCount, total: queue.length };
+  }
+
   // Automatic Leech detection on lapse
   function evaluateLeech(origCard, updatedCard, note, rating, deckOpts) {
     if (rating !== 1) return { isLeech: false };
@@ -870,7 +884,7 @@
         continue;
       }
 
-      // Validate re:, prop:, rated:, introduced:, mid:, is: eagerly so syntax errors are caught even when DB has 0 cards
+      // Validate re:, tag:re:, deck:re:, prop:, rated:, introduced:, mid:, is: eagerly
       var lowRaw = raw.toLowerCase();
       if (lowRaw.startsWith('re:')) {
         var pat = raw.slice(3);
@@ -879,10 +893,24 @@
         } catch (err) {
           return { error: '搜尋語法錯誤：無效的正規表示式 re:' + pat };
         }
+      } else if (lowRaw.startsWith('tag:re:')) {
+        var tpat = raw.slice(7);
+        try {
+          new RegExp(tpat, 'i');
+        } catch (err) {
+          return { error: '搜尋語法錯誤：無效的標籤正規表示式 tag:re:' + tpat };
+        }
+      } else if (lowRaw.startsWith('deck:re:')) {
+        var dpat = raw.slice(8);
+        try {
+          new RegExp(dpat, 'i');
+        } catch (err) {
+          return { error: '搜尋語法錯誤：無效的牌組正規表示式 deck:re:' + dpat };
+        }
       } else if (lowRaw.startsWith('prop:')) {
         var propExpr = lowRaw.slice(5);
-        if (!/^(ivl|reps|lapses|ease|due|s|d|r)(>=|<=|>|<|=)(-?[0-9]+(?:\.[0-9]+)?)$/.test(propExpr)) {
-          return { error: '搜尋語法錯誤：無效的屬性條件 prop:' + propExpr + '（例：prop:ivl>=10、prop:s>30、prop:r<0.85）' };
+        if (!/^(ivl|reps|lapses|ease|due|rated|s|d|r)(>=|<=|!=|>|<|=)(-?[0-9]+(?:\.[0-9]+)?)$/.test(propExpr)) {
+          return { error: '搜尋語法錯誤：無效的屬性條件 prop:' + propExpr + '（例：prop:ivl>=10、prop:s>30、prop:r<0.85、prop:rated=0）' };
         }
       } else if (lowRaw.startsWith('rated:')) {
         var ratedExpr = lowRaw.slice(6);
@@ -1027,6 +1055,10 @@
       var valNorm = normText(valRaw, ignoreAccents);
 
       if (prefix === 'deck') {
+        if (valRaw.toLowerCase().startsWith('re:')) {
+          var rawDeckName = String((item.deck && item.deck.name) || item.deckName || '');
+          try { return new RegExp(valRaw.slice(3), 'i').test(rawDeckName); } catch (e) { return false; }
+        }
         if (valNorm === '*' || valNorm === '_*' || valNorm === '') return true;
         if (valNorm === 'current') {
           if (!curDeckName) return true;
@@ -1036,6 +1068,13 @@
         return dName === valNorm || dName.startsWith(valNorm + '::') || dName.startsWith(valNorm + ' :: ');
       }
       if (prefix === 'tag') {
+        if (valRaw.toLowerCase().startsWith('re:')) {
+          var rawTags = (nt && Array.isArray(nt.tags)) ? nt.tags : [];
+          try {
+            var tagRe = new RegExp(valRaw.slice(3), 'i');
+            return rawTags.some(function (t) { return tagRe.test(String(t || '')); });
+          } catch (e) { return false; }
+        }
         if (valNorm === 'none') return tags.length === 0;
         if (valNorm === '*') return tags.length > 0;
         if (hasWildcards(valNorm)) return tags.some(function (t) { return wildcardMatch(t, valNorm, true); });
@@ -1108,7 +1147,7 @@
         return Number(cd.flags || 0) === Number(valNorm);
       }
       if (prefix === 'prop') {
-        var pm = valNorm.match(/^(ivl|reps|lapses|ease|due|s|d|r)(>=|<=|>|<|=)(-?[0-9]+(?:\.[0-9]+)?)$/);
+        var pm = valNorm.match(/^(ivl|reps|lapses|ease|due|rated|s|d|r)(>=|<=|!=|>|<|=)(-?[0-9]+(?:\.[0-9]+)?)$/);
         if (!pm) return false;
         var prop = pm[1], op = pm[2], num = Number(pm[3]);
         var val;
@@ -1116,7 +1155,22 @@
         else if (prop === 'reps') val = Number(cd.reps || 0);
         else if (prop === 'lapses') val = Number(cd.lapses || 0);
         else if (prop === 'ease') val = Number(cd.factor || 2500) / 1000;
-        else if (prop === 's' || prop === 'd' || prop === 'r') {
+        else if (prop === 'rated') {
+          var latestMs = 0;
+          if (Array.isArray(item.reviewLogs) && item.reviewLogs.length) {
+            item.reviewLogs.forEach(function (l) {
+              var ts = Number(l && l.reviewedAt || 0);
+              if (ts > 0 && ts < 1e11) ts *= 1000;
+              if (ts > latestMs) latestMs = ts;
+            });
+          } else if (item.lastReviewedAt) {
+            latestMs = Number(item.lastReviewedAt);
+          }
+          if (!latestMs) return false;
+          // 0 = today, -1 = yesterday, etc. (local study-day relative)
+          var dayStartMs = getStudyDayStartSec(nowMs, (typeof window !== 'undefined' && window.__ANKI_PREFS__) ? window.__ANKI_PREFS__.nextDayStartsAt : 4) * 1000;
+          val = Math.floor((latestMs - dayStartMs) / 86400000);
+        } else if (prop === 's' || prop === 'd' || prop === 'r') {
           var fst = item.fsrs || (loadFsrsMap()[String(cd.id)]) || null;
           if (!fst || !isFinite(Number(fst.s)) || !isFinite(Number(fst.d))) return false;
           if (prop === 's') val = Number(fst.s);
@@ -1136,6 +1190,7 @@
         if (op === '>=') return val >= num;
         if (op === '<') return val < num;
         if (op === '<=') return val <= num;
+        if (op === '!=') return Math.abs(val - num) >= 0.001;
         return Math.abs(val - num) < 0.001;
       }
       if (prefix === 'added') {
@@ -1180,6 +1235,23 @@
       }
       if (prefix === 're') {
         try { return new RegExp(valRaw, 'i').test(rawText); } catch (e) { return false; }
+      }
+      if (prefix === 'w') {
+        var wTarget = String(valNorm || '').replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[\\p{L}\\p{N}_]*').replace(/_/g, '[\\p{L}\\p{N}_]');
+        if (!wTarget) return false;
+        try {
+          var wRe = new RegExp('(?:^|[^\\p{L}\\p{N}_])' + wTarget + '(?:$|[^\\p{L}\\p{N}_])', 'iu');
+          return wRe.test(plainText);
+        } catch (e) {
+          var wFallback = new RegExp('\\b' + String(valNorm || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i');
+          return wFallback.test(plainText);
+        }
+      }
+      if (prefix === 'nc') {
+        var ncTarget = stripAccents(String(valRaw || '').toLowerCase());
+        var ncPlain = stripAccents(rawText.replace(/<[^>]+>/g, ' ').toLowerCase());
+        if (hasWildcards(ncTarget)) return wildcardMatch(ncPlain, ncTarget, false);
+        return ncPlain.includes(ncTarget);
       }
 
       // Field-specific selector (e.g., 正面:歐拉 or front:euler or "正面":*)
@@ -1269,6 +1341,47 @@
     return { duplicateNoteIds: dupSet, duplicateNoteIdsByField: dupByField };
   }
 
+  function buildAnkiSearchContext(rows, reviewLogs, fsrsMapOverride) {
+    var fsrsMap = fsrsMapOverride || loadFsrsMap();
+    var logsByCard = {};
+    if (Array.isArray(reviewLogs)) {
+      reviewLogs.forEach(function (l) {
+        if (!l || l.cardId == null) return;
+        var k = String(l.cardId);
+        if (!logsByCard[k]) logsByCard[k] = [];
+        logsByCard[k].push(l);
+      });
+    } else if (reviewLogs && typeof reviewLogs === 'object') {
+      logsByCard = reviewLogs;
+    } else if (typeof window !== 'undefined' && window.__ANKI_REVIEW_LOGS_BY_CARD__) {
+      logsByCard = window.__ANKI_REVIEW_LOGS_BY_CARD__;
+    }
+    var dupInfo = computeDuplicateNoteSets(rows || []);
+    return {
+      fsrsMap: fsrsMap,
+      logsByCard: logsByCard,
+      duplicateNoteIds: dupInfo.duplicateNoteIds,
+      duplicateNoteIdsByField: dupInfo.duplicateNoteIdsByField,
+      enrichRow: function (row, currentDeckName) {
+        var cidKey = row && row.card ? String(row.card.id) : '';
+        return {
+          card: row.card,
+          note: row.note,
+          model: row.model,
+          deck: row.deck,
+          deckName: row.deckName || (row.deck && row.deck.name) || '',
+          modelName: row.modelName || (row.model && row.model.name) || '',
+          dueDateStr: row.dueDateStr,
+          currentDeckName: currentDeckName || '',
+          fsrs: row.fsrs || fsrsMap[cidKey] || null,
+          reviewLogs: row.reviewLogs || logsByCard[cidKey] || null,
+          duplicateNoteIds: dupInfo.duplicateNoteIds,
+          duplicateNoteIdsByField: dupInfo.duplicateNoteIdsByField
+        };
+      }
+    };
+  }
+
   function filterCardsWithAnkiSearch(rows, query, currentDeckName) {
     var parsed = parseAnkiSearch(query);
     if (typeof window !== 'undefined' && typeof window.__ANKI_REPORT_SEARCH_ERROR__ === 'function') {
@@ -1278,25 +1391,9 @@
     if (!parsed.ast) return rows;
     var nowMs = Date.now();
     var ignoreAccents = typeof window !== 'undefined' && window.__ANKI_PREFS__ ? !!window.__ANKI_PREFS__.ignoreAccents : false;
-    var fsrsMap = loadFsrsMap();
-    var logsByCard = (typeof window !== 'undefined' && window.__ANKI_REVIEW_LOGS_BY_CARD__) || null;
-    var dupInfo = /\bdupe:/i.test(query) ? computeDuplicateNoteSets(rows) : null;
+    var ctx = buildAnkiSearchContext(rows);
     return rows.filter(function (row) {
-      var cidKey = row.card ? String(row.card.id) : '';
-      var cardLogs = row.reviewLogs || (logsByCard && logsByCard[cidKey]) || null;
-      return evalAst(parsed.ast, {
-        card: row.card,
-        note: row.note,
-        model: row.model,
-        deck: row.deck,
-        modelName: row.modelName,
-        dueDateStr: row.dueDateStr,
-        currentDeckName: currentDeckName || '',
-        fsrs: row.fsrs || fsrsMap[cidKey] || null,
-        reviewLogs: cardLogs,
-        duplicateNoteIds: dupInfo ? dupInfo.duplicateNoteIds : null,
-        duplicateNoteIdsByField: dupInfo ? dupInfo.duplicateNoteIdsByField : null
-      }, nowMs, ignoreAccents);
+      return evalAst(parsed.ast, ctx.enrichRow(row, currentDeckName), nowMs, ignoreAccents);
     });
   }
 
@@ -1750,11 +1847,13 @@
     scheduleCardUnified: scheduleCardUnified,
     fsrsCommitState: fsrsCommitState,
     buildStudyQueue: buildStudyQueue,
+    computeDeckTodayCounts: computeDeckTodayCounts,
     evaluateLeech: evaluateLeech,
     resolveFilteredCardOnAnswer: resolveFilteredCardOnAnswer,
     parseAnkiSearch: parseAnkiSearch,
     validateAnkiSearch: validateAnkiSearch,
     evalAnkiSearch: evalAnkiSearch,
+    buildAnkiSearchContext: buildAnkiSearchContext,
     filterCardsWithAnkiSearch: filterCardsWithAnkiSearch,
     compareTypeAnswer: compareTypeAnswer,
     buildCsvImportCards: buildCsvImportCards,
@@ -1771,6 +1870,7 @@
   window.__ANKI_FSRS_COMMIT__ = fsrsCommitState;
   window.__ANKI_SCHEDULE_CARD__ = scheduleCardUnified;
   window.__ANKI_BUILD_STUDY_QUEUE__ = buildStudyQueue;
+  window.__ANKI_COMPUTE_DECK_COUNTS__ = computeDeckTodayCounts;
   window.__ANKI_EVAL_LEECH__ = evaluateLeech;
   window.__ANKI_RESOLVE_FILTERED_ANSWER__ = resolveFilteredCardOnAnswer;
   window.__ANKI_GET_DECK_OPTIONS__ = getDeckOptions;
@@ -1778,6 +1878,7 @@
   window.__ANKI_PARSE_SEARCH__ = parseAnkiSearch;
   window.__ANKI_VALIDATE_SEARCH__ = validateAnkiSearch;
   window.__ANKI_EVAL_SEARCH__ = evalAnkiSearch;
+  window.__ANKI_BUILD_SEARCH_CONTEXT__ = buildAnkiSearchContext;
   window.__ANKI_FILTER_BROWSER_CARDS__ = filterCardsWithAnkiSearch;
   window.__ANKI_COMPARE_TYPE_ANSWER__ = compareTypeAnswer;
   window.__ANKI_BUILD_CSV_CARDS__ = buildCsvImportCards;
@@ -1816,17 +1917,29 @@
     }, false);
   });
 
+  function syncTypeInputValue(t) {
+    if (!t) return;
+    window.__userTypedAnswer = t.value;
+    var fname = t.getAttribute('data-type-field');
+    if (fname) {
+      if (!window.__userTypedAnswersByField || typeof window.__userTypedAnswersByField !== 'object') {
+        window.__userTypedAnswersByField = {};
+      }
+      window.__userTypedAnswersByField[fname] = t.value;
+    }
+  }
+
   document.addEventListener('input', function (e) {
     var t = e.target;
     if (t && (t.id === 'typeans' || (t.classList && t.classList.contains('anki-type-input')))) {
-      window.__userTypedAnswer = t.value;
+      syncTypeInputValue(t);
     }
   }, true);
 
   document.addEventListener('change', function (e) {
     var t = e.target;
     if (t && (t.id === 'typeans' || (t.classList && t.classList.contains('anki-type-input')))) {
-      window.__userTypedAnswer = t.value;
+      syncTypeInputValue(t);
     }
   }, true);
 
@@ -1836,7 +1949,7 @@
       if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
-        window.__userTypedAnswer = t.value;
+        syncTypeInputValue(t);
         if (typeof window.__submitAnkiAnswer === 'function') {
           window.__submitAnkiAnswer(t.value);
         } else {

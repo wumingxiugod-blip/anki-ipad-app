@@ -805,4 +805,56 @@ html.dark header.border-b.backdrop-blur-md .bg-stone-100 {
   }
 }
 
+/* ==========================================================================
+   v21: Preference: Hide remaining card counts during review
+   ========================================================================== */
+html.anki-pref-hide-remaining [data-anki-remaining-counts="true"],
+html.anki-pref-hide-remaining .anki-study-remaining-counts,
+html.anki-pref-hide-remaining .anki-remaining-counts {
+  display: none !important;
+}
+
+/* ==========================================================================
+   v21: Print / Save PDF stylesheet for Complete Statistics modal
+   ========================================================================== */
+@media print {
+  body > *:not(#anki-adv-stats-dlg) {
+    display: none !important;
+  }
+  #anki-adv-stats-dlg {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    height: auto !important;
+    max-height: none !important;
+  }
+  #anki-adv-stats-dlg > div {
+    max-width: 100% !important;
+    max-height: none !important;
+    height: auto !important;
+    box-shadow: none !important;
+    border: none !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+    overflow: visible !important;
+  }
+  #anki-adv-stats-dlg [style*="overflow-y:auto"],
+  #anki-adv-stats-dlg [style*="overflow:auto"],
+  #anki-adv-stats-dlg #as-body {
+    overflow: visible !important;
+    max-height: none !important;
+    height: auto !important;
+  }
+  #anki-adv-stats-dlg #as-x,
+  #anki-adv-stats-dlg #as-close,
+  #anki-adv-stats-dlg #as-print-pdf,
+  #anki-adv-stats-dlg #as-export-png {
+    display: none !important;
+  }
+}
+
+
 

@@ -1068,11 +1068,19 @@
       });
       addItem('切換推遲 (Bury)' + cntSuffix, 'Ctrl+Shift+J', async function () {
         if (!db || targets.length === 0) { toast('請先選取卡片'); return; }
-        var allBuried = targets.every(function (r) { return r.card.queue === -2; });
+        var allBuried = targets.every(function (r) { return r.card.queue === -2 || r.card.queue === -3; });
         await db.transaction('rw', [db.cards], async function () {
           for (var i = 0; i < targets.length; i++) {
             var cd = targets[i].card;
-            await db.cards.update(cd.id, { queue: allBuried ? (cd.reps > 0 ? 2 : 0) : -2 });
+            if (allBuried) {
+              var restoredQ = (cd.origQueue != null && Number(cd.origQueue) >= 0)
+                ? Number(cd.origQueue)
+                : (cd.type === 1 ? 1 : cd.type === 3 ? 3 : (cd.reps > 0 ? 2 : 0));
+              await db.cards.update(cd.id, { queue: restoredQ, buriedBy: undefined, origQueue: undefined });
+            } else {
+              var prevQ = cd.queue >= 0 ? cd.queue : (cd.origQueue != null ? cd.origQueue : (cd.reps > 0 ? 2 : 0));
+              await db.cards.update(cd.id, { queue: -3, buriedBy: 'manual', origQueue: prevQ });
+            }
           }
         });
         toast((allBuried ? '已解除推遲 ' : '已推遲 ') + targets.length + ' 張卡片');

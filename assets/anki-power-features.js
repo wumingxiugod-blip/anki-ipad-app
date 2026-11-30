@@ -187,6 +187,49 @@
       .trim();
   }
 
+  function computeRestoredQueuePure(c) {
+    if (c && c.origQueue != null && Number.isFinite(Number(c.origQueue)) && Number(c.origQueue) >= 0) {
+      return Number(c.origQueue);
+    }
+    if (!c) return 0;
+    if (c.type === 0) return 0;
+    if (c.type === 1 || c.type === 3) return Number(c.ivl || 0) >= 1 ? 3 : 1;
+    return 2;
+  }
+
+  function planSiblingBury(answeredCard, allCards, deckOpts, nowSec) {
+    if (!answeredCard || answeredCard.nid == null || !Array.isArray(allCards)) return [];
+    var opts = Object.assign({}, DEFAULT_DECK_OPTS, deckOpts || {});
+    var buryNew = opts.buryNewSiblings !== false;
+    var buryRev = (opts.buryRevSiblings !== false) && (opts.buryReviewSiblings !== false);
+    var buryInterday = Boolean(opts.buryInterdaySiblings);
+    if (!buryNew && !buryRev && !buryInterday) return [];
+    var ts = Number.isFinite(Number(nowSec)) ? Number(nowSec) : Math.floor(Date.now() / 1000);
+    return allCards.filter(function (c) {
+      if (!c || c.nid !== answeredCard.nid || c.id === answeredCard.id) return false;
+      if (c.queue < 0) return false;
+      if (c.queue === 0) return buryNew;
+      if (c.queue === 2) return buryRev;
+      if (c.queue === 3) return buryInterday;
+      return false;
+    }).map(function (c) {
+      return Object.assign({}, c, { queue: -2, buriedBy: 'sibling', origQueue: c.queue, mod: ts });
+    });
+  }
+
+  function planUnburyCards(allCards, nowSec) {
+    if (!Array.isArray(allCards)) return [];
+    var ts = Number.isFinite(Number(nowSec)) ? Number(nowSec) : Math.floor(Date.now() / 1000);
+    return allCards.filter(function (c) {
+      return c && (c.queue === -2 || c.queue === -3);
+    }).map(function (c) {
+      var next = Object.assign({}, c, { queue: computeRestoredQueuePure(c), mod: ts });
+      delete next.buriedBy;
+      delete next.origQueue;
+      return next;
+    });
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       DEFAULT_DECK_OPTS: DEFAULT_DECK_OPTS,
@@ -194,7 +237,10 @@
       insertNextClozeTag: insertNextClozeTag,
       getNextFieldValuesWithSticky: getNextFieldValuesWithSticky,
       computeInsertionDue: computeInsertionDue,
-      stripHtmlToPlainText: stripHtmlToPlainText
+      stripHtmlToPlainText: stripHtmlToPlainText,
+      computeRestoredQueue: computeRestoredQueuePure,
+      planSiblingBury: planSiblingBury,
+      planUnburyCards: planUnburyCards
     };
     return;
   }
@@ -653,7 +699,7 @@
 
     var m = makeModal('anki-card-info-dlg', '卡片資訊 (Card Info)', 560);
     var c = m.c;
-    var qLabel = { '-2': '已擱置 (Buried)', '-1': '已暫停 (Suspended)', '0': '新卡片 (New)', '1': '學習中 (Learning)', '2': '複習中 (Review)', '3': '跨日學習' }[String(freshCard.queue)] || String(freshCard.queue);
+    var qLabel = { '-3': '已擱置 — 手動 (Buried Manually)', '-2': '已擱置 — 兄弟卡 (Buried Sibling)', '-1': '已暫停 (Suspended)', '0': '新卡片 (New)', '1': '學習中 (Learning)', '2': '複習中 (Review)', '3': '跨日學習' }[String(freshCard.queue)] || String(freshCard.queue);
     var flagObj = FLAGS[freshCard.flags || 0] || FLAGS[0];
     var totalSec = Math.round(logs.reduce(function (s, l) { return s + (l.timeSpentMs || 0); }, 0) / 1000);
     var addedStr = new Date(freshCard.nid > 1e12 ? freshCard.nid : freshCard.id).toLocaleString('zh-TW');
@@ -710,18 +756,68 @@
     await db.notes.update(note.id, { tags: tags });
   }
 
+  function computeRestoredQueue(cd) {
+    if (cd && cd.origQueue != null && Number(cd.origQueue) >= 0) return Number(cd.origQueue);
+    if (cd && cd.type === 1) return 1;
+    if (cd && cd.type === 3) return 3;
+    return (cd && cd.reps > 0) ? 2 : 0;
+  }
+
   async function buryCardOrNote(card, wholeNote, skipCb) {
     var db = window.__ANKI_DB__;
     if (!db || !card) return;
     if (wholeNote) {
       var siblings = await db.cards.where('nid').equals(card.nid).toArray();
-      await Promise.all(siblings.map(function (c) { return db.cards.update(c.id, { queue: -3, buriedBy: 'manual' }); }));
+      await Promise.all(siblings.map(function (c) {
+        var oq = c.queue >= 0 ? c.queue : (c.origQueue != null ? c.origQueue : (c.reps > 0 ? 2 : 0));
+        return db.cards.update(c.id, { queue: -3, buriedBy: 'manual', origQueue: oq });
+      }));
       showToast('已擱置此筆記的所有卡片（共 ' + siblings.length + ' 張）');
     } else {
-      await db.cards.update(card.id, { queue: -3, buriedBy: 'manual' });
+      var oq1 = card.queue >= 0 ? card.queue : (card.origQueue != null ? card.origQueue : (card.reps > 0 ? 2 : 0));
+      await db.cards.update(card.id, { queue: -3, buriedBy: 'manual', origQueue: oq1 });
       showToast('已擱置此卡片（今日不再出現）');
     }
+    try { window.dispatchEvent(new CustomEvent('anki:db-changed', { detail: { source: 'bury' } })); } catch (e) {}
     if (typeof skipCb === 'function') skipCb();
+  }
+
+  async function burySiblingsAfterAnswer(answeredCard, updatedOrOpts, maybeDeckOpts) {
+    var db = window.__ANKI_DB__;
+    if (!db || !answeredCard || answeredCard.nid == null) return [];
+    var deckOpts = maybeDeckOpts !== undefined ? maybeDeckOpts : (updatedOrOpts && updatedOrOpts.id == null ? updatedOrOpts : null);
+    var opts = deckOpts || getDeckOpts(answeredCard.did);
+    var siblings = await db.cards.where('nid').equals(answeredCard.nid).toArray();
+    var toBury = planSiblingBury(answeredCard, siblings, opts);
+    if (!toBury.length) return [];
+    await Promise.all(toBury.map(function (c) {
+      return db.cards.update(c.id, { queue: -2, buriedBy: 'sibling', origQueue: c.origQueue });
+    }));
+    return toBury.map(function (c) { return c.id; });
+  }
+
+  async function autoUnburyOnNewDay() {
+    var db = window.__ANKI_DB__;
+    if (!db || !db.cards) return 0;
+    var prefs = window.__ANKI_PREFS__ || {};
+    var dayStartSec = (typeof window.__ANKI_GET_STUDY_DAY_START__ === 'function')
+      ? window.__ANKI_GET_STUDY_DAY_START__(Date.now(), prefs.nextDayStartsAt)
+      : Math.floor(Date.now() / 86400000) * 86400;
+    var profId = (window.__ANKI_PROFILE__ && window.__ANKI_PROFILE__.id) || 'default';
+    var key = 'anki_ipad_last_unbury_day_' + profId;
+    var prevDay = 0;
+    try { prevDay = Number(localStorage.getItem(key) || 0); } catch (e) {}
+    if (prevDay >= dayStartSec) return 0;
+    var all = await db.cards.toArray();
+    var buried = all.filter(function (c) { return c.queue === -2 || c.queue === -3; });
+    if (buried.length > 0) {
+      await Promise.all(buried.map(function (c) {
+        return db.cards.update(c.id, { queue: computeRestoredQueue(c), buriedBy: undefined, origQueue: undefined });
+      }));
+      try { window.dispatchEvent(new CustomEvent('anki:db-changed', { detail: { source: 'auto-unbury-new-day', count: buried.length } })); } catch (e) {}
+    }
+    try { localStorage.setItem(key, String(dayStartSec)); } catch (e) {}
+    return buried.length;
   }
 
   async function suspendCardOrNote(card, wholeNote, skipCb) {
@@ -848,10 +944,14 @@
   async function unburyAllCards() {
     var db = window.__ANKI_DB__;
     if (!db) return;
-    var buried = await db.cards.where('queue').equals(-2).toArray();
+    var all = await db.cards.toArray();
+    var buried = all.filter(function (c) { return c.queue === -2 || c.queue === -3; });
     if (buried.length === 0) { showToast('目前沒有已擱置的卡片'); return; }
-    await Promise.all(buried.map(function (c) { return db.cards.update(c.id, { queue: c.reps > 0 ? 2 : 0 }); }));
+    await Promise.all(buried.map(function (c) {
+      return db.cards.update(c.id, { queue: computeRestoredQueue(c), buriedBy: undefined, origQueue: undefined });
+    }));
     showToast('已解除 ' + buried.length + ' 張擱置卡片');
+    try { window.dispatchEvent(new CustomEvent('anki:db-changed', { detail: { source: 'unbury-all' } })); } catch (e) {}
     setTimeout(function () { window.location.reload(); }, 400);
   }
 
@@ -861,7 +961,7 @@
     var cards = await db.cards.toArray();
     var notes = await db.notes.toArray();
     var noteMap = new Map(notes.map(function (n) { return [n.id, n]; }));
-    var special = cards.filter(function (c) { return c.queue === -1 || c.queue === -2 || (c.flags && c.flags > 0); });
+    var special = cards.filter(function (c) { return c.queue === -1 || c.queue === -2 || c.queue === -3 || (c.flags && c.flags > 0); });
 
     var m = makeModal('anki-sf-dlg', '已暫停 / 已擱置 / 已旗標卡片 (' + special.length + ')', 640);
     var c = m.c;
@@ -871,7 +971,7 @@
       m.body.innerHTML = special.map(function (cd) {
         var nt = noteMap.get(cd.nid);
         var preview = nt && nt.flds ? String(nt.flds[0] || '').replace(/<[^>]+>/g, '').slice(0, 60) : 'Card #' + cd.id;
-        var st = cd.queue === -1 ? '已暫停' : cd.queue === -2 ? '已擱置' : FLAGS[cd.flags || 0].name;
+        var st = cd.queue === -1 ? '已暫停' : cd.queue === -2 ? '已推遲(兄弟卡)' : cd.queue === -3 ? '已推遲(手動)' : FLAGS[cd.flags || 0].name;
         return '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 10px;border-bottom:1px solid ' + c.border + ';font-size:13px;">' +
           '<div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><strong>[' + esc(st) + ']</strong> ' + esc(preview) + '</div>' +
           '<button type="button" data-restore-cid="' + cd.id + '" style="padding:3px 10px;font-size:12px;border-radius:4px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;flex-shrink:0;">恢復正常</button>' +
@@ -881,9 +981,10 @@
         b.onclick = async function () {
           var cid = Number(b.getAttribute('data-restore-cid'));
           var target = special.find(function (x) { return x.id === cid; });
-          await db.cards.update(cid, { queue: target && target.reps > 0 ? 2 : 0, flags: 0 });
+          await db.cards.update(cid, { queue: computeRestoredQueue(target), buriedBy: undefined, origQueue: undefined, flags: 0 });
           b.parentElement.remove();
           showToast('已恢復卡片狀態');
+          try { window.dispatchEvent(new CustomEvent('anki:db-changed', { detail: { source: 'restore-special' } })); } catch (e) {}
         };
       });
     }
@@ -1070,6 +1171,7 @@
   }
 
   window.addEventListener('paste', async function (ev) {
+    if (ev.defaultPrevented) return;
     if (document.getElementById('anki-io-studio-dlg')) return;
     var target = ev.target;
     if (!target) return;
@@ -1154,15 +1256,19 @@
       if (!looksLikeField) return;
 
       ta.dataset.ankiToolbarAttached = '1';
-      var fieldKey = 'default:' + idx;
-      var modelSel = document.querySelector('select');
-      // Try to read selected model ID if available on page
-      var allSelects = Array.from(document.querySelectorAll('select'));
-      allSelects.forEach(function (s) {
-        if (s.value && /^\d{4,}$/.test(s.value) && s.options && s.options[s.selectedIndex] && /基本|填空|Basic|Cloze|輸入|反轉/i.test(s.options[s.selectedIndex].text || '')) {
-          fieldKey = s.value + ':' + idx;
-        }
-      });
+      var editorHost = ta.closest('[data-anki-model-id]');
+      var resolvedMid = editorHost ? String(editorHost.getAttribute('data-anki-model-id') || '') : '';
+      var fieldOrdAttr = ta.getAttribute('data-anki-field-ord');
+      var fieldOrd = fieldOrdAttr != null && fieldOrdAttr !== '' ? Number(fieldOrdAttr) : idx;
+      if (!resolvedMid) {
+        var allSelects = Array.from(document.querySelectorAll('select'));
+        allSelects.forEach(function (s) {
+          if (!resolvedMid && s.value && /^\d{4,}$/.test(s.value) && s.options && s.options[s.selectedIndex] && /基本|填空|Basic|Cloze|輸入|反轉|Image Occlusion/i.test(s.options[s.selectedIndex].text || '')) {
+            resolvedMid = String(s.value);
+          }
+        });
+      }
+      var fieldKey = (resolvedMid || 'default') + ':' + fieldOrd;
 
       var c = theme();
       var bar = document.createElement('div');
@@ -1200,28 +1306,52 @@
         ta.focus();
       }));
 
-      // Per-field Sticky pin button
+      // Per-field Sticky pin button bound to modelId:fieldOrd and synced to model.flds[ord].sticky in IndexedDB
       var stickyMap = loadStickyMap();
       var isSticky = Boolean(stickyMap[fieldKey]);
       var pinBtn = document.createElement('button');
       pinBtn.type = 'button';
       pinBtn.className = 'anki-sticky-pin-btn';
       pinBtn.setAttribute('data-sticky-key', fieldKey);
-      pinBtn.title = '釘選欄位 (Sticky)：按下「儲存並繼續新增」後保留此欄內容';
+      pinBtn.title = '釘選欄位 (Sticky)：按下「儲存並繼續新增」後保留此欄內容，並同步寫入筆記類型';
       function syncPinStyle() {
         pinBtn.textContent = isSticky ? '📌 已釘選' : '📌 釘選';
         pinBtn.style.cssText = btnCss + (isSticky ? ('margin-left:auto;border-color:' + c.accent + ';background:rgba(47,101,214,0.22);color:' + (c.isDark ? '#93c5fd' : '#1d4ed8') + ';') : 'margin-left:auto;opacity:0.8;');
       }
       syncPinStyle();
-      pinBtn.onclick = function () {
+
+      // Hydrate initial sticky state from IndexedDB model.flds[fieldOrd].sticky when not yet explicitly toggled
+      if (resolvedMid && window.__ANKI_DB__ && window.__ANKI_DB__.models) {
+        window.__ANKI_DB__.models.get(Number(resolvedMid)).then(function (mo) {
+          if (mo && Array.isArray(mo.flds) && mo.flds[fieldOrd] && stickyMap[fieldKey] === undefined) {
+            isSticky = Boolean(mo.flds[fieldOrd].sticky);
+            syncPinStyle();
+          }
+        }).catch(function () {});
+      }
+
+      pinBtn.onclick = async function () {
         var curMap = loadStickyMap();
+        var liveHost = ta.closest('[data-anki-model-id]');
+        var liveMid = (liveHost && liveHost.getAttribute('data-anki-model-id')) || resolvedMid || 'default';
+        var liveKey = liveMid + ':' + fieldOrd;
         isSticky = !isSticky;
-        curMap[fieldKey] = isSticky;
-        // Also mirror by field index on 'default' fallback
-        curMap['idx:' + idx] = isSticky;
+        curMap[liveKey] = isSticky;
         saveStickyMap(curMap);
+        pinBtn.setAttribute('data-sticky-key', liveKey);
         syncPinStyle();
-        showToast(isSticky ? '已釘選此欄位（繼續新增時保留內容）' : '已取消釘選此欄位');
+        if (liveMid !== 'default' && window.__ANKI_DB__ && window.__ANKI_DB__.models) {
+          try {
+            var mo = await window.__ANKI_DB__.models.get(Number(liveMid));
+            if (mo && Array.isArray(mo.flds) && mo.flds[fieldOrd]) {
+              var nextFlds = mo.flds.map(function (f, fi) {
+                return fi === fieldOrd ? Object.assign({}, f, { sticky: isSticky }) : f;
+              });
+              await window.__ANKI_DB__.models.update(mo.id, { flds: nextFlds });
+            }
+          } catch (e) {}
+        }
+        showToast(isSticky ? '已釘選此欄位（已同步至筆記類型）' : '已取消釘選此欄位');
       };
       bar.appendChild(pinBtn);
 
@@ -1238,27 +1368,23 @@
     document.addEventListener('DOMContentLoaded', function () {
       enhanceCardEditorFields();
       edObs.observe(document.body, { childList: true, subtree: true });
+      // Auto-unbury buried cards when local study day rolls over (respecting nextDayStartsAt)
+      setTimeout(function () { autoUnburyOnNewDay().catch(function () {}); }, 700);
     });
   }
 
   window.__ANKI_GET_NEXT_FIELD_VALUES__ = function (model, prevValues) {
     var sm = loadStickyMap();
-    var mid = model && model.id != null ? String(model.id) : 'default';
-    var flds = (model && Array.isArray(model.flds)) ? model.flds : [];
-    var merged = Object.assign({}, sm);
-    flds.forEach(function (_, idx) {
-      var k = mid + ':' + idx;
-      if (merged[k] === undefined && merged['idx:' + idx] !== undefined) {
-        merged[k] = merged['idx:' + idx];
-      }
-    });
-    return getNextFieldValuesWithSticky(model, prevValues, merged);
+    return getNextFieldValuesWithSticky(model, prevValues, sm);
   };
   window.__ANKI_GET_INSERTION_DUE__ = function (deckId, existingNewCards, fallbackDue) {
     var opts = getDeckOpts(deckId);
     return computeInsertionDue(opts, existingNewCards, fallbackDue);
   };
   window.__ANKI_INSERT_CLOZE_TAG__ = insertNextClozeTag;
+  window.__ANKI_BURY_SIBLINGS_AFTER_ANSWER__ = burySiblingsAfterAnswer;
+  window.__ANKI_AUTO_UNBURY_ON_NEW_DAY__ = autoUnburyOnNewDay;
+  window.__ANKI_AUTO_UNBURY_CHECK__ = autoUnburyOnNewDay;
 
   window.__ANKI_GET_DECK_OPTS__ = getDeckOpts;
   window.__ANKI_OPEN_DECK_OPTIONS__ = openDeckOptionsDialog;

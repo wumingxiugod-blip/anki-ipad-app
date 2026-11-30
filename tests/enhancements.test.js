@@ -1148,4 +1148,265 @@ test('P1.4 Rich editing helpers: insertNextClozeTag, sticky field preservation, 
   assert.equal(powerFeatures.stripHtmlToPlainText('<div><b>Hello</b> &amp; <i>World</i><br>Line 2</div>'), 'Hello & World\nLine 2');
 });
 
+test('v21 P0.1 APKG/COLPKG dconf full round-trip, key alignment, and bundle SQLite revlog/flags/sticky checks', () => {
+  const deck = { id: 42, name: 'Biochemistry' };
+  const optsMap = {
+    '42': {
+      newPerDay: 25,
+      reviewsPerDay: 180,
+      fsrsRetention: 0.87,
+      dontPlayAudioAuto: true,
+      showOnScreenTimer: true,
+      maxAnswerSeconds: 45,
+      buryNewSiblings: true,
+      buryReviewSiblings: false,
+      buryInterdaySiblings: true,
+      newReviewOrder: 'new_first',
+      newIgnoreReviewLimit: true,
+      newGatherOrder: 'ascending',
+      newSortOrder: 'random',
+      reviewSortOrder: 'descending_ivl',
+      insertionOrder: 'random',
+      easyDays: [1, 1, 1, 1, 1, 0.5, 0],
+      fsrsWeights: completeSuite.DEFAULT_W.slice()
+    }
+  };
+  const { dconf, deckConfMap } = profileStore.buildDconfFromDeckOptions([deck], optsMap);
+  const confId = deckConfMap['42'];
+  assert.ok(dconf[confId], 'dconf entry should be created for deck');
+  assert.equal(dconf[confId].desiredRetention, 0.87);
+  assert.equal(dconf[confId].autoplay, false, 'dontPlayAudioAuto: true maps to Anki autoplay: false');
+  assert.equal(dconf[confId].timer, 1, 'showOnScreenTimer: true maps to Anki timer: 1');
+
+  const rawDecks = { '42': { id: 42, name: 'Biochemistry', conf: Number(confId) } };
+  const extracted = profileStore.extractDeckOptionsFromDconf(dconf, rawDecks, new Map([[42, 42]]));
+  const restored = extracted['42'];
+  assert.equal(restored.fsrsRetention, 0.87);
+  assert.equal(restored.desiredRetention, 0.87);
+  assert.equal(restored.dontPlayAudioAuto, true);
+  assert.equal(restored.autoplayAudio, false);
+  assert.equal(restored.showOnScreenTimer, true);
+  assert.equal(restored.showAnswerTimer, true);
+  assert.equal(restored.newReviewOrder, 'new_first');
+  assert.equal(restored.newIgnoreReviewLimit, true);
+  assert.equal(restored.buryInterdaySiblings, true);
+  assert.equal(restored.newGatherOrder, 'ascending');
+  assert.equal(restored.newSortOrder, 'random');
+  assert.equal(restored.reviewSortOrder, 'descending_ivl');
+  assert.equal(restored.insertionOrder, 'random');
+  assert.deepEqual(JSON.parse(JSON.stringify(restored.easyDays)), [1, 1, 1, 1, 1, 0.5, 0]);
+  assert.equal(restored.fsrsWeights.length, 21);
+
+  // Verify main bundle export writes real flags, sticky/rtl, accurate revlog (id=ms, time=spendMs, type=0..3), and accepts .colpkg
+  const bundleCode = fs.readFileSync(new URL('../assets/index-CDBUcjrH.js', import.meta.url), 'utf8');
+  assert.match(bundleCode, /sticky:Boolean\(e\.sticky\),rtl:Boolean\(e\.rtl\)/);
+  assert.match(bundleCode, /expFlags=Number\(e\.flags\|\|0\)/);
+  assert.match(bundleCode, /INSERT INTO revlog VALUES \(\?, \?, -1, \?, \?, \?, \?, \?, \?\)/);
+  assert.match(bundleCode, /lowName\.endsWith\(`\.colpkg`\)/);
+  assert.match(bundleCode, /window\.__ANKI_COMPARE_TYPE_ANSWER__/);
+});
+
+test('v21 P0.4 Preference key unification (anki_ipad_preferences_v1) and legacy key migration', () => {
+  const persistSrc = fs.readFileSync(new URL('../assets/anki-persistence.js', import.meta.url), 'utf8');
+  const gdriveSrc = fs.readFileSync(new URL('../assets/anki-gdrive-sync.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(persistSrc, /anki_ipad_prefs_v1/);
+  assert.doesNotMatch(gdriveSrc, /anki_ipad_prefs_v1/);
+
+  // Simulate legacy anki_ipad_prefs_v1 migration in anki-preferences.js
+  const store = { anki_ipad_prefs_v1: JSON.stringify({ showRemainingCount: false, timeboxTimeLimit: 15 }) };
+  const fakeWindow = {
+    addEventListener() {},
+    dispatchEvent() {},
+    CustomEvent: function (t, d) { this.type = t; this.detail = d && d.detail; }
+  };
+  const fakeDoc = {
+    documentElement: { style: { setProperty() {} }, classList: { toggle() {} }, dataset: {} },
+    body: { classList: { toggle() {} } },
+    addEventListener() {},
+    getElementById() { return null; }
+  };
+  const prefsCode = fs.readFileSync(new URL('../assets/anki-preferences.js', import.meta.url), 'utf8');
+  vm.runInNewContext(prefsCode, {
+    window: fakeWindow,
+    document: fakeDoc,
+    localStorage: {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); },
+      removeItem: (k) => { delete store[k]; }
+    },
+    console, Object, Array, Number, String, Boolean, JSON, Math, Date, setTimeout
+  });
+  assert.equal(fakeWindow.__ANKI_PREFS__.showRemainingCount, false);
+  assert.equal(fakeWindow.__ANKI_PREFS__.timeboxTimeLimit, 15);
+  assert.equal(store.anki_ipad_prefs_v1, undefined, 'legacy key should be removed after migration');
+  assert.ok(store.anki_ipad_preferences_v1, 'migrated preferences should be saved under unified key');
+});
+
+test('v21 P0.5 Unified queue -2/-3 bury & origQueue restore, and Home deck count alignment with buildStudyQueue', () => {
+  const cards = [
+    { id: 1, nid: 100, did: 1, ord: 0, queue: 0, type: 0, due: 1 },
+    { id: 2, nid: 100, did: 1, ord: 1, queue: 0, type: 0, due: 2 }, // sibling of #1
+    { id: 3, nid: 101, did: 1, ord: 0, queue: 2, type: 2, due: 1, ivl: 5 },
+    { id: 4, nid: 101, did: 1, ord: 1, queue: 3, type: 1, due: 1, ivl: 1 }, // interday learn sibling
+    { id: 5, nid: 102, did: 1, ord: 0, queue: -3, type: 2, due: 1, origQueue: 2, buriedBy: 'manual' },
+    { id: 6, nid: 103, did: 1, ord: 0, queue: -2, type: 0, due: 3, origQueue: 0, buriedBy: 'sibling' },
+    { id: 7, nid: 104, did: 1, ord: 0, queue: -1, type: 2, due: 1 } // suspended
+  ];
+
+  // Plan sibling bury after answering card #1 (new) with buryNewSiblings: true
+  const toBury = powerFeatures.planSiblingBury(cards[0], cards, { buryNewSiblings: true, buryReviewSiblings: true, buryInterdaySiblings: true }, 1700000000);
+  assert.equal(toBury.length, 1);
+  assert.equal(toBury[0].id, 2);
+  assert.equal(toBury[0].queue, -2);
+  assert.equal(toBury[0].buriedBy, 'sibling');
+  assert.equal(toBury[0].origQueue, 0);
+
+  // Unbury covers BOTH -2 (sibling) and -3 (manual) and restores exact origQueue (never touching -1 suspended)
+  const unburied = powerFeatures.planUnburyCards(cards, 1700000000);
+  const byId = new Map(unburied.map((c) => [c.id, c]));
+  assert.equal(byId.get(5).queue, 2, 'manual buried review card restores origQueue=2');
+  assert.equal(byId.get(6).queue, 0, 'sibling buried new card restores origQueue=0');
+  assert.equal(byId.has(7), false, 'suspended card (-1) must never be unburied');
+
+  // Home deck counts align with buildStudyQueue (excluding -1/-2/-3 and respecting sibling burying & newIgnoreReviewLimit)
+  const nowMs = Date.now();
+  const dOpts = { newPerDay: 20, reviewsPerDay: 200, buryNewSiblings: true, buryReviewSiblings: true, buryInterdaySiblings: true };
+  const q = completeSuite.buildStudyQueue(cards, [], dOpts, {}, nowMs, 50);
+  const counts = completeSuite.computeDeckTodayCounts(cards, [], dOpts, {}, nowMs);
+  assert.equal(counts.newCount, q.filter((c) => c.queue === 0).length);
+  assert.equal(counts.learnCount, q.filter((c) => c.queue === 1 || c.queue === 3).length);
+  assert.equal(counts.dueCount, q.filter((c) => c.queue === 2).length);
+});
+
+test('v21 P1.3 FSRS-6 nextForgetS <= s cap, official FSRS-6 21-weight vectors, and genuine Simulator/CMRR weight sensitivity', () => {
+  const w6 = completeSuite.DEFAULT_W.slice();
+  assert.equal(w6.length, 21);
+
+  // nextForgetS must NEVER exceed pre-lapse stability s
+  for (const sVal of [0.2, 0.5, 1.0, 2.5, 10, 50]) {
+    const sf = completeSuite.nextForgetS(2.0, sVal, 0.5, w6);
+    assert.ok(sf <= Math.max(0.1, sVal) + 1e-9, `nextForgetS(${sVal})=${sf} must be <= ${sVal}`);
+  }
+
+  // Official FSRS-6 (fsrs-rs default 21 weights) reference vector check:
+  // Initial stability = w[rating-1], initial difficulty = clamp(w[4] - exp(w[5]*(g-1)) + 1, 1, 10)
+  // Retrievability R(S, S) = 0.9 exactly for any w[20] > 0 (since factor = 0.9^(-1/w[20]) - 1)
+  const sGood = completeSuite.initS(3, w6);
+  assert.ok(Math.abs(sGood - w6[2]) < 1e-6);
+  const rAtS = completeSuite.retrievability(sGood, sGood, w6);
+  assert.ok(Math.abs(rAtS - 0.9) < 1e-5, `R(S, S) should equal 0.90000 (got ${rAtS})`);
+
+  // Same-day short-term stability uses w[17], w[18], w[19]
+  const stGood = completeSuite.nextShortTermS(sGood, 3, w6);
+  assert.ok(stGood >= sGood, 'Short-term Good stability should not decrease');
+
+  // Genuine FSRS-6 Simulator & CMRR must respond to weight changes (including w[20] forgetting decay)
+  const fastForgetW = w6.slice();
+  fastForgetW[20] = 0.75; // steeper decay curve
+  fastForgetW[8] = 0.9;   // slower stability growth
+  const simDefault = fsrsOpt.simulateFsrsWorkload(w6, 0.90, 15, 60, 36500);
+  const simHard = fsrsOpt.simulateFsrsWorkload(fastForgetW, 0.90, 15, 60, 36500);
+  assert.notEqual(simDefault.totalReviews, simHard.totalReviews, 'Simulator reviews must respond to FSRS-6 weights & w[20]');
+  assert.ok(simHard.totalReviews > simDefault.totalReviews, 'Harder forgetting weights must require more daily reviews');
+
+  // Existing cards must also influence workload simulation
+  const existing = Array.from({ length: 40 }, (_, i) => ({ id: i + 1, s: 3 + (i % 5), d: 7, dueOffset: i % 10 }));
+  const simWithExisting = fsrsOpt.simulateFsrsWorkload(w6, 0.90, 10, 45, 36500, existing);
+  const simFreshOnly = fsrsOpt.simulateFsrsWorkload(w6, 0.90, 10, 45, 36500, []);
+  assert.ok(simWithExisting.totalReviews > simFreshOnly.totalReviews, 'Existing cards must contribute to simulated workload');
+});
+
+test('v21 P1.4 Extended search operators (prop !=, prop:rated, w:, nc:, tag:re:, deck:re:) and Filtered Deck shared context', () => {
+  const nowMs = Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
+  const model = { id: 1, name: 'Basic', flds: [{ name: 'Front' }, { name: 'Back' }], tmpls: [{ name: 'Card 1', ord: 0 }] };
+  const deck1 = { id: 10, name: 'Biochem::Ch01_Metabolism' };
+  const deck2 = { id: 11, name: 'Biochem::Ch02_Lipids' };
+  const notes = [
+    { id: 100, mid: 1, flds: ['Café enzyme ATP', 'Energy'], tags: ['bio_ch1', 'exam2026'], mod: nowSec },
+    { id: 101, mid: 1, flds: ['Café enzyme ATP', 'Duplicate front'], tags: ['bio_ch2'], mod: nowSec },
+    { id: 102, mid: 1, flds: ['Catabolism pathway', 'Breakdown'], tags: ['lipids'], mod: nowSec }
+  ];
+  const cards = [
+    { id: 1000, nid: 100, did: 10, ord: 0, queue: 2, type: 2, ivl: 12, reps: 5, lapses: 0, factor: 2500, due: nowSec + 86400 },
+    { id: 1001, nid: 101, did: 11, ord: 0, queue: 2, type: 2, ivl: 3, reps: 2, lapses: 1, factor: 2100, due: nowSec + 86400 },
+    { id: 1002, nid: 102, did: 11, ord: 0, queue: 2, type: 2, ivl: 20, reps: 7, lapses: 0, factor: 2600, due: nowSec + 86400 }
+  ];
+  const reviewLogs = [
+    { cardId: 1000, rating: 3, reviewedAt: nowMs - 1000 * 60 * 30 }, // rated today (offset 0)
+    { cardId: 1001, rating: 1, reviewedAt: nowMs - 1000 * 60 * 60 * 26 } // rated yesterday (offset -1)
+  ];
+  const fsrsMap = {
+    '1000': { s: 18.5, d: 4.0, lastReview: nowMs - 3600000 },
+    '1001': { s: 2.2, d: 8.5, lastReview: nowMs - 86400000 }
+  };
+
+  const ctx0 = { card: cards[0], note: notes[0], model, deck: deck1, deckName: deck1.name, reviewLogs: [reviewLogs[0]], fsrs: fsrsMap['1000'] };
+  const ctx2 = { card: cards[2], note: notes[2], model, deck: deck2, deckName: deck2.name, reviewLogs: [], fsrs: null };
+
+  assert.equal(completeSuite.evalAnkiSearch('prop:ivl!=12', ctx0, nowMs), false);
+  assert.equal(completeSuite.evalAnkiSearch('prop:ivl!=12', ctx2, nowMs), true);
+  assert.equal(completeSuite.evalAnkiSearch('prop:rated=0', ctx0, nowMs), true);
+  assert.equal(completeSuite.evalAnkiSearch('prop:rated=0', ctx2, nowMs), false);
+  assert.equal(completeSuite.evalAnkiSearch('w:atp', ctx0, nowMs), true);
+  assert.equal(completeSuite.evalAnkiSearch('w:cat', ctx2, nowMs), false, 'w:cat must not match Catabolism');
+  assert.equal(completeSuite.evalAnkiSearch('nc:cafe', ctx0, nowMs), true, 'nc:cafe matches Café ignoring accents');
+  assert.equal(completeSuite.evalAnkiSearch('tag:re:^bio_ch\\d+$', ctx0, nowMs), true);
+  assert.equal(completeSuite.evalAnkiSearch('deck:re:Ch0[12]_', ctx2, nowMs), true);
+
+  // Filtered Deck builder receives reviewLogs & fsrsMap and matches rated:, prop:s>10, and dupe:
+  const plan = toolsDialogs.buildFilteredDeckPlan(
+    { decks: [deck1, deck2], models: [model], notes, cards, reviewLogs, fsrsMap },
+    { deckId: 999, name: 'Filtered Test', query1: 'prop:s>10 rated:1:3 dupe:Front', limit1: 10, reschedule: true, nowMs },
+    completeSuite.evalAnkiSearch
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(plan.borrowedCards.map((c) => c.id))), [1000]);
+});
+
+test('v21 P1.7 Google Drive resolveConflictItemAndBase updates 3-way base so round-2 sync produces 0 conflicts', () => {
+  const baseMap = { '77': ['Base Q', 'Base A'] };
+  const localNote = { id: 77, flds: ['Local Q', 'Base A'], tags: ['t1'], mod: 2000 };
+  const remoteNote = { id: 77, flds: ['Remote Q', 'Base A'], tags: ['t2'], mod: 2500 };
+
+  // Round 1 detects conflict on field 0
+  const r1 = gdriveSync.mergeSyncSnapshots(
+    { version: 2, updatedAt: 2000, decks: [], models: [], notes: [localNote], cards: [], reviewLogs: [], tombstones: {} },
+    { version: 2, updatedAt: 2500, decks: [], models: [], notes: [remoteNote], cards: [], reviewLogs: [], tombstones: {} },
+    1000,
+    baseMap
+  );
+  assert.equal(r1._meta.conflicts.length, 1);
+
+  // User resolves conflict choosing merged text -> baseNoteFldsMap updates cleanly
+  const resolved = gdriveSync.resolveConflictItemAndBase(
+    r1._meta.conflicts[0],
+    'merge',
+    ['Resolved Q (Merged)', 'Base A'],
+    baseMap,
+    3000
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(resolved.itemToWrite.flds)), ['Resolved Q (Merged)', 'Base A']);
+  assert.deepEqual(JSON.parse(JSON.stringify(resolved.baseNoteFlds['77'])), ['Resolved Q (Merged)', 'Base A']);
+
+  // Round 2 sync against previous remote (before push) or pushed cloud must yield 0 conflicts!
+  const r2 = gdriveSync.mergeSyncSnapshots(
+    { version: 2, updatedAt: 3000, decks: [], models: [], notes: [resolved.itemToWrite], cards: [], reviewLogs: [], tombstones: {} },
+    { version: 2, updatedAt: 3000, decks: [], models: [], notes: [resolved.itemToWrite], cards: [], reviewLogs: [], tombstones: {} },
+    3000,
+    resolved.baseNoteFlds
+  );
+  assert.equal(r2._meta.conflicts.length, 0);
+});
+
+test('v21 P2.1 Service Worker precaches all 20 KaTeX .woff2 fonts and uses v21 cache version', () => {
+  const swCode = fs.readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+  assert.match(swCode, /CACHE_NAME\s*=\s*['"]anki-ipad-v21['"]/);
+  const actualWoff2 = fs.readdirSync(new URL('../assets/vendor/katex/fonts/', import.meta.url)).filter((f) => f.endsWith('.woff2'));
+  assert.equal(actualWoff2.length, 20);
+  for (const fontFile of actualWoff2) {
+    assert.ok(swCode.includes(fontFile), `sw.js must precache KaTeX font ${fontFile}`);
+  }
+});
+
+
 

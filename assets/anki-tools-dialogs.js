@@ -272,16 +272,65 @@
       return true;
     });
 
+    // Build shared search context (reviewLogs, fsrs, duplicateNoteIds, duplicateNoteIdsByField)
+    var reviewLogs = Array.isArray(data && data.reviewLogs) ? data.reviewLogs : [];
+    var fsrsMap = (data && data.fsrsMap && typeof data.fsrsMap === 'object') ? data.fsrsMap : null;
+    var logsByCard = {};
+    reviewLogs.forEach(function (l) {
+      if (!l || l.cardId == null) return;
+      var k = String(l.cardId);
+      if (!logsByCard[k]) logsByCard[k] = [];
+      logsByCard[k].push(l);
+    });
+    var dupDefaultCounts = new Map();
+    var dupFieldCounts = {};
+    var seenNoteIds = new Set();
+    allNotes.forEach(function (nt) {
+      if (!nt || seenNoteIds.has(String(nt.id))) return;
+      seenNoteIds.add(String(nt.id));
+      var flds = Array.isArray(nt.flds) ? nt.flds : [];
+      var k0 = String(flds[0] || '').replace(/<[^>]+>/g, '').trim().toLowerCase();
+      if (k0) {
+        if (!dupDefaultCounts.has(k0)) dupDefaultCounts.set(k0, []);
+        dupDefaultCounts.get(k0).push(String(nt.id));
+      }
+      var mo = modelMap.get(nt.mid);
+      if (mo && Array.isArray(mo.flds)) {
+        mo.flds.forEach(function (fd, idx) {
+          var fname = String(fd && fd.name || '').trim().toLowerCase();
+          if (!fname) return;
+          var kv = String(flds[idx] || '').replace(/<[^>]+>/g, '').trim().toLowerCase();
+          if (!kv) return;
+          if (!dupFieldCounts[fname]) dupFieldCounts[fname] = new Map();
+          if (!dupFieldCounts[fname].has(kv)) dupFieldCounts[fname].set(kv, []);
+          dupFieldCounts[fname].get(kv).push(String(nt.id));
+        });
+      }
+    });
+    var duplicateNoteIds = new Set();
+    dupDefaultCounts.forEach(function (ids) { if (ids.length > 1) ids.forEach(function (id) { duplicateNoteIds.add(id); }); });
+    var duplicateNoteIdsByField = {};
+    Object.keys(dupFieldCounts).forEach(function (fname) {
+      var s = new Set();
+      dupFieldCounts[fname].forEach(function (ids) { if (ids.length > 1) ids.forEach(function (id) { s.add(id); }); });
+      duplicateNoteIdsByField[fname] = s;
+    });
+
     function runFilter(q, pool) {
       if (typeof evalSearchFn === 'function') {
         return pool.filter(function (cd) {
           var nt = noteMap.get(cd.nid);
+          var cidKey = String(cd.id);
           return evalSearchFn(q, {
             card: cd,
             note: nt,
             model: nt ? modelMap.get(nt.mid) : null,
-            deckName: deckMap.get(cd.did) || ''
-          });
+            deckName: deckMap.get(cd.did) || '',
+            reviewLogs: logsByCard[cidKey] || null,
+            fsrs: fsrsMap ? (fsrsMap[cidKey] || null) : null,
+            duplicateNoteIds: duplicateNoteIds,
+            duplicateNoteIdsByField: duplicateNoteIdsByField
+          }, nowMs);
         });
       }
       return pool.slice();
@@ -435,9 +484,9 @@
     },
     {
       id: 'fsrs-optimizer',
-      name: 'FSRS-5 個人化參數優化器',
+      name: 'FSRS-6 個人化參數優化器',
       enabled: true,
-      desc: '依本機複習歷史優化 19 項 FSRS-5 權重，並支援 revlog.csv 匯出與外部權重匯入。',
+      desc: '依本機複習歷史優化 21 項 FSRS-6 權重，並支援 revlog.csv 匯出與外部權重匯入。',
       url: 'https://github.com/open-spaced-repetition/fsrs4anki'
     },
     {
@@ -1078,7 +1127,9 @@
       decks: await db.decks.toArray(),
       models: await db.models.toArray(),
       notes: await db.notes.toArray(),
-      cards: await db.cards.toArray()
+      cards: await db.cards.toArray(),
+      reviewLogs: db.reviewLogs ? await db.reviewLogs.toArray() : [],
+      fsrsMap: (window.__ANKI_STORE__ && window.__ANKI_STORE__.getFsrsState) ? window.__ANKI_STORE__.getFsrsState() : null
     };
     var cfg = Object.assign({}, deck.filteredConfig, { deckId: deck.id, name: deck.name });
     var plan = buildFilteredDeckPlan(data, cfg, window.__ANKI_EVAL_SEARCH__);
@@ -1274,7 +1325,9 @@
         decks: await db.decks.toArray(),
         models: await db.models.toArray(),
         notes: await db.notes.toArray(),
-        cards: await db.cards.toArray()
+        cards: await db.cards.toArray(),
+        reviewLogs: db.reviewLogs ? await db.reviewLogs.toArray() : [],
+        fsrsMap: (window.__ANKI_STORE__ && window.__ANKI_STORE__.getFsrsState) ? window.__ANKI_STORE__.getFsrsState() : null
       };
       var plan = buildFilteredDeckPlan(data, {
         deckId: isEditing ? editDeck.id : Date.now(),

@@ -45,24 +45,32 @@ export function createApp(rootDir = __dirname) {
     res.status(404).type('text/plain').send('Not Found');
   });
 
+  const sendRootFile = (res, filePath) => {
+    res.sendFile(filePath, { dotfiles: 'allow' });
+  };
+
   app.get('/', (_req, res) => {
     res.setHeader('Cache-Control', 'no-cache');
     res.type('text/html; charset=utf-8');
-    res.sendFile(indexHtmlPath);
+    sendRootFile(res, indexHtmlPath);
   });
 
   for (const [routePath, meta] of PUBLIC_ROOT_FILES.entries()) {
     app.get(routePath, (_req, res) => {
       res.setHeader('Cache-Control', meta.cache);
       res.type(meta.type);
-      res.sendFile(path.join(rootDir, meta.file));
+      sendRootFile(res, path.join(rootDir, meta.file));
     });
   }
 
   // SPA fallback matching _redirects (`/* /index.html 200`) for navigation routes,
-  // while keeping non-HTML file requests (e.g., server.js, package.json, missing .js/.wasm) as 404.
+  // while keeping non-HTML file requests (e.g., server.js, package.json, missing .js/.wasm) and dot-paths as 404.
   app.use((req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.status(404).type('text/plain').send('Not Found');
+      return;
+    }
+    if (req.path.split('/').some((seg) => seg.startsWith('.'))) {
       res.status(404).type('text/plain').send('Not Found');
       return;
     }
@@ -73,7 +81,7 @@ export function createApp(rootDir = __dirname) {
     }
     res.setHeader('Cache-Control', 'no-cache');
     res.type('text/html; charset=utf-8');
-    res.sendFile(indexHtmlPath);
+    sendRootFile(res, indexHtmlPath);
   });
 
   return app;

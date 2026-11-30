@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Anki for iPad",
   "short_name": "Anki iPad",
-  "description": "Anki-compatible spaced repetition flashcard PWA for iPad with FSRS-5, offline KaTeX math, and .apkg support",
+  "description": "Anki-compatible spaced repetition flashcard PWA for iPad with FSRS-6, offline KaTeX math, and .apkg/.colpkg support",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

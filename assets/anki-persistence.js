@@ -262,8 +262,12 @@
     if (Array.isArray(snap.savedSearches) && store) store.setSavedSearches(snap.savedSearches);
     if (snap.preferences && typeof snap.preferences === 'object') {
       try {
-        localStorage.setItem('anki_ipad_prefs_v1', JSON.stringify(snap.preferences));
-        window.__ANKI_PREFS__ = Object.assign({}, window.__ANKI_PREFS__ || {}, snap.preferences);
+        if (window.__ANKI_PREFS_API__ && typeof window.__ANKI_PREFS_API__.save === 'function') {
+          window.__ANKI_PREFS_API__.save(snap.preferences);
+        } else {
+          localStorage.setItem('anki_ipad_preferences_v1', JSON.stringify(snap.preferences));
+          window.__ANKI_PREFS__ = Object.assign({}, window.__ANKI_PREFS__ || {}, snap.preferences);
+        }
       } catch (e) {}
     }
     if (snap.addons && typeof snap.addons === 'object') {
@@ -599,14 +603,14 @@
         mid: basicMid,
         flds: [
           '<div><strong>Spaced Repetition</strong><div style="font-size:14px;opacity:0.75;margin-top:4px;">/speɪst ˌrep.ɪˈtɪʃ.ən/</div></div>',
-          '<div><strong>間隔重複</strong><div style="font-size:14px;opacity:0.85;margin-top:6px;">依據遺忘曲線在記憶即將衰退前安排複習；本 App 內建 FSRS-5 演算法自動計算最佳複習間隔。</div></div>'
+          '<div><strong>間隔重複</strong><div style="font-size:14px;opacity:0.85;margin-top:6px;">依據遺忘曲線在記憶即將衰退前安排複習；本 App 內建 FSRS-6 演算法自動計算最佳複習間隔。</div></div>'
         ],
         tags: ['示範', '英文']
       },
       {
         mid: clozeMid,
         flds: [
-          'FSRS-5 排程演算法以穩定度 \\(S\\) 與難度 \\(D\\) 預測記憶保留率 {{c1::Retrievability (R)}}，並可透過 {{c2::個人化參數優化器}} 依複習紀錄調整 19 項權重。',
+          'FSRS-6 排程演算法以穩定度 \\(S\\) 與難度 \\(D\\) 預測記憶保留率 {{c1::Retrievability (R)}}，並可透過 {{c2::個人化參數優化器}} 依複習紀錄調整 21 項權重。',
           '可在牌組選項中開啟「⚡ 優化 FSRS 參數」調整保留率與權重。'
         ],
         tags: ['示範', 'FSRS', '克漏字']
@@ -678,7 +682,7 @@
           '</ol>' +
         '</div>' +
         '<div style="background:' + c.bgPanel + ';border:1px solid ' + c.border + ';border-radius:8px;padding:12px 14px;font-size:12px;color:' + c.muted + ';">' +
-          '提示：本 App 已內建 PNG 主畫面圖示（180/192/512px）與完整 Service Worker 離線預快取（v17），安裝後開啟飛航模式仍可複習卡片與使用 FSRS-5 排程。' +
+          '提示：本 App 已內建 PNG 主畫面圖示（180/192/512px）與完整 Service Worker 離線預快取（v21），安裝後開啟飛航模式仍可複習卡片與使用 FSRS-6 排程。' +
         '</div>' +
       '</div>' +
       '<div style="padding:10px 16px;background:' + c.bgTitle + ';border-top:1px solid ' + c.border + ';display:flex;justify-content:flex-end;gap:8px;">' +
@@ -753,7 +757,7 @@
 
     win.innerHTML =
       '<div style="padding:10px 14px;background:' + c.bgTitle + ';border-bottom:1px solid ' + c.border + ';display:flex;align-items:center;justify-content:space-between;">' +
-        '<span style="font-size:13px;font-weight:600;">🛡️ 資料持久化與備份防護 (v19)</span>' +
+        '<span style="font-size:13px;font-weight:600;">🛡️ 資料持久化與備份防護 (v21)</span>' +
         '<button type="button" id="pg-x" style="border:none;background:transparent;color:' + c.muted + ';font-size:15px;cursor:pointer;padding:2px 6px;">✕</button>' +
       '</div>' +
       '<div style="padding:14px 16px;overflow-y:auto;flex:1;min-height:0;font-size:13px;display:flex;flex-direction:column;gap:12px;">' +
@@ -765,7 +769,7 @@
             '<span style="color:' + c.muted + ';">目前資料量</span><span>' + deckCount + ' 個牌組 · ' + cardCount + ' 張卡片 · ' + mediaCount + ' 個媒體檔</span>' +
             '<span style="color:' + c.muted + ';">空間用量 / 配額</span><span>' + esc(usageMb) + ' MB / ' + esc(quotaMb) + ' MB</span>' +
             '<span style="color:' + c.muted + ';">上次完整備份</span><span>' + esc(lastBackupText) + '</span>' +
-            '<span style="color:' + c.muted + ';">離線快取版本</span><span>Service Worker <code>anki-ipad-v19</code>（完整預快取 + IDB 雙層保護）</span>' +
+            '<span style="color:' + c.muted + ';">離線快取版本</span><span>Service Worker <code>anki-ipad-v21</code>（完整預快取 + IDB 雙層保護）</span>' +
           '</div>' +
         '</div>' +
         '<div style="background:' + c.bgPanel + ';border:1px solid ' + c.border + ';border-radius:6px;padding:12px 14px;">' +
@@ -801,7 +805,7 @@
         '</div>' +
       '</div>' +
       '<div style="padding:10px 16px;background:' + c.bgTitle + ';border-top:1px solid ' + c.border + ';display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
-        '<span style="font-size:11px;color:' + c.muted + ';">非官方 Anki 相容 PWA (v19.0) · 與 AnkiWeb 無隸屬關係</span>' +
+        '<span style="font-size:11px;color:' + c.muted + ';">非官方 Anki 相容 PWA (v21.0) · 與 AnkiWeb 無隸屬關係</span>' +
         '<button type="button" id="pg-close" style="padding:6px 16px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">關閉</button>' +
       '</div>';
 
@@ -1002,7 +1006,7 @@
     var recBtn = mkBtn('anki-voice-rec-btn', '錄音', '麥克風錄音並插入 [sound:...]', function () {
       if (window.__ANKI_OPEN_VOICE_RECORDER__) window.__ANKI_OPEN_VOICE_RECORDER__();
     });
-    var fsrsBtn = mkBtn('anki-fsrs-opt-btn', 'FSRS 優化', 'FSRS-5 個人化參數優化器與權重匯出入', function () {
+    var fsrsBtn = mkBtn('anki-fsrs-opt-btn', 'FSRS 優化', 'FSRS-6 個人化參數優化器與權重匯出入', function () {
       if (window.__ANKI_OPEN_FSRS_OPTIMIZER__) window.__ANKI_OPEN_FSRS_OPTIMIZER__();
     });
     var guardBtn = mkBtn('anki-backup-guard-btn', '備份防護', '資料持久化狀態、完整備份與還原', function () {
