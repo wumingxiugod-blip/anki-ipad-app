@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
+import { collectPrecacheAssets } from '../scripts/generate-sw-precache.mjs';
 
 const require = createRequire(import.meta.url);
 const katex = require('katex');
@@ -49,6 +50,8 @@ const powerFeatures = loadBrowserModule('../assets/anki-power-features.js');
 const toolsDialogs = loadBrowserModule('../assets/anki-tools-dialogs.js');
 const undoManager = loadBrowserModule('../assets/anki-undo-manager.js');
 const exportTools = loadBrowserModule('../assets/anki-export-tools.js');
+const phase1 = loadBrowserModule('../assets/anki-phase1-safety.js');
+const phase5 = loadBrowserModule('../assets/anki-phase5-ipad-a11y.js');
 
 test('HTML sanitizer strips XSS scripts, event handlers, and javascript: URIs while preserving Anki markup', () => {
   const dirty =
@@ -1317,7 +1320,7 @@ test('v21 P1.3 FSRS-6 nextForgetS <= s cap, official FSRS-6 21-weight vectors, a
 });
 
 test('v21 P1.4 Extended search operators (prop !=, prop:rated, w:, nc:, tag:re:, deck:re:) and Filtered Deck shared context', () => {
-  const nowMs = Date.now();
+  const nowMs = Date.UTC(2026, 5, 15, 14, 0, 0);
   const nowSec = Math.floor(nowMs / 1000);
   const model = { id: 1, name: 'Basic', flds: [{ name: 'Front' }, { name: 'Back' }], tmpls: [{ name: 'Card 1', ord: 0 }] };
   const deck1 = { id: 10, name: 'Biochem::Ch01_Metabolism' };
@@ -1398,15 +1401,243 @@ test('v21 P1.7 Google Drive resolveConflictItemAndBase updates 3-way base so rou
   assert.equal(r2._meta.conflicts.length, 0);
 });
 
-test('v21 P2.1 Service Worker precaches all 20 KaTeX .woff2 fonts and uses v21 cache version', () => {
+test('Phase 1.4 & Rule 2/3 Service Worker precache list matches disk 1:1, uses cache: reload, uses anki-ipad-v23, and enforces atomic update', () => {
   const swCode = fs.readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
-  assert.match(swCode, /CACHE_NAME\s*=\s*['"]anki-ipad-v21['"]/);
+  assert.match(swCode, /CACHE_NAME\s*=\s*['"]anki-ipad-v23['"]/);
+  assert.match(swCode, /APP_VERSION\s*=\s*['"]23\.0['"]/);
+  assert.ok(swCode.includes('./assets/anki-phase1-safety.js'), 'sw.js must precache anki-phase1-safety.js');
+  assert.ok(swCode.includes('./assets/anki-phase5-ipad-a11y.js'), 'sw.js must precache anki-phase5-ipad-a11y.js');
+  assert.ok(swCode.includes('./assets/anki-build-meta.js'), 'sw.js must precache anki-build-meta.js');
+
+  // Rule 3: Exact 1:1 sync check between sw.js PRECACHE_ASSETS and files on disk (catches forgetting npm run precache)
+  const precacheMatch = swCode.match(/const PRECACHE_ASSETS = \[([\s\S]*?)\];/);
+  assert.ok(precacheMatch, 'sw.js must declare PRECACHE_ASSETS array');
+  const swList = Array.from(precacheMatch[1].matchAll(/'([^']+)'/g)).map((m) => m[1]);
+  const diskList = collectPrecacheAssets();
+  assert.deepEqual(swList, diskList, 'sw.js PRECACHE_ASSETS is out of sync with disk — run npm run precache');
+
+  // Ensure install handler does NOT silently call self.skipWaiting() AND uses cache: 'reload'
+  const installMatch = swCode.match(/addEventListener\(\s*['"]install['"][\s\S]*?\n\}\);/);
+  assert.ok(installMatch, 'sw.js must register install listener');
+  const installNoComments = installMatch[0].replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(installNoComments, /skipWaiting\s*\(/, 'install handler must not silently call skipWaiting()');
+  assert.match(installNoComments, /cache:\s*['"]reload['"]/, 'install handler must use new Request(url, { cache: "reload" })');
+
+  // Ensure message listener handles SKIP_WAITING and GET_VERSION
+  assert.match(swCode, /SKIP_WAITING/);
+  assert.match(swCode, /GET_VERSION/);
+
+  // Ensure no stale-while-revalidate module mixing
+  assert.doesNotMatch(swCode, /networkFetch/, 'sw.js must not mix stale-while-revalidate module updates');
+
   const actualWoff2 = fs.readdirSync(new URL('../assets/vendor/katex/fonts/', import.meta.url)).filter((f) => f.endsWith('.woff2'));
   assert.equal(actualWoff2.length, 20);
   for (const fontFile of actualWoff2) {
     assert.ok(swCode.includes(fontFile), `sw.js must precache KaTeX font ${fontFile}`);
   }
 });
+
+test('Phase 1.4 generate-sw-precache script collects WASM, Phase 1 modules, and all KaTeX fonts', () => {
+  const assets = collectPrecacheAssets();
+  assert.ok(assets.includes('./'));
+  assert.ok(assets.includes('./index.html'));
+  assert.ok(assets.includes('./manifest.json'));
+  assert.ok(assets.includes('./assets/sql-wasm-DfANybxk.wasm'));
+  assert.ok(assets.includes('./assets/anki-phase1-safety.js'));
+  assert.ok(assets.includes('./assets/anki-build-meta.js'));
+  const woff2Count = assets.filter((a) => a.endsWith('.woff2')).length;
+  assert.equal(woff2Count, 20);
+});
+
+test('Phase 1.4 SPA 404 fallback redirect handles root domain, GitHub Pages repo subpath, and ignores static files', () => {
+  const rootRedirect = phase1.computeSpaFallbackRedirect({
+    origin: 'https://anki.example.com',
+    hostname: 'anki.example.com',
+    pathname: '/decks/study',
+    search: '?did=42',
+    hash: '#top'
+  });
+  assert.equal(rootRedirect, 'https://anki.example.com/?anki_spa_path=%2Fdecks%2Fstudy%3Fdid%3D42#top');
+
+  const ghRedirect = phase1.computeSpaFallbackRedirect({
+    origin: 'https://user.github.io',
+    hostname: 'user.github.io',
+    pathname: '/anki-ipad-app/decks/study',
+    search: '',
+    hash: ''
+  });
+  assert.equal(ghRedirect, 'https://user.github.io/anki-ipad-app/?anki_spa_path=%2Fdecks%2Fstudy');
+
+  const staticAsset = phase1.computeSpaFallbackRedirect({
+    origin: 'https://user.github.io',
+    hostname: 'user.github.io',
+    pathname: '/anki-ipad-app/assets/missing.js',
+    search: '',
+    hash: ''
+  });
+  assert.equal(staticAsset, null);
+});
+
+test('Phase 1.1 shouldUseShareSheet activates on iPad standalone with Web Share file support and degrades safely', () => {
+  const noop = () => {};
+  assert.equal(
+    phase1.shouldUseShareSheet({ standalone: true, isIos: true, share: noop, canShare: noop, canShareFiles: true }),
+    true
+  );
+  assert.equal(
+    phase1.shouldUseShareSheet({ standalone: false, isIos: true, share: noop, canShare: noop, canShareFiles: true }),
+    false
+  );
+  assert.equal(
+    phase1.shouldUseShareSheet({ standalone: true, isIos: true, share: noop, canShare: noop, canShareFiles: false }),
+    false
+  );
+  assert.equal(
+    phase1.shouldUseShareSheet({ standalone: true, isIos: true, share: null, canShare: null, canShareFiles: true }),
+    false
+  );
+  assert.equal(
+    phase1.shouldUseShareSheet({ standalone: false, isIos: false, share: noop, canShare: noop, canShareFiles: true, forceShareSheet: true }),
+    true
+  );
+});
+
+test('Phase 1.1 buildScopedExportSubset isolates selected notes, maps filtered card odid, and excludes filtered decks', () => {
+  const decks = [
+    { id: 1, name: 'Default' },
+    { id: 2, name: 'Physics' },
+    { id: 99, name: 'Cram', isFiltered: true }
+  ];
+  const cards = [
+    { id: 101, nid: 10, did: 1 },
+    { id: 102, nid: 20, did: 99, odid: 2 },
+    { id: 103, nid: 30, did: 1 }
+  ];
+  const subset = phase1.buildScopedExportSubset(cards, decks, [20]);
+  assert.equal(subset.noteCount, 1);
+  assert.equal(subset.cardCount, 1);
+  assert.equal(subset.cards[0].id, 102);
+  assert.deepEqual(subset.decks.map((d) => d.id), [2]);
+});
+
+test('Phase 1.2 classifyDbHealthError separates IndexedDB open/corruption failures from QuotaExceededError', () => {
+  const openFail = phase1.classifyDbHealthError({ name: 'OpenFailedError', message: 'Unable to open database backing store' });
+  assert.equal(openFail.isDbFailure, true);
+  assert.equal(openFail.isQuotaExceeded, false);
+
+  const quotaErr = phase1.classifyDbHealthError({ name: 'QuotaExceededError', message: 'Storage quota exceeded' });
+  assert.equal(quotaErr.isQuotaExceeded, true);
+  assert.equal(quotaErr.isDbFailure, false);
+
+  const minorErr = phase1.classifyDbHealthError(new Error('Network offline'));
+  assert.equal(minorErr.isDbFailure, false);
+  assert.equal(minorErr.isQuotaExceeded, false);
+});
+
+test('Phase 1.2 formatByteSize, computeSnapshotSizeBytes, and validateBackupSnapshot media preservation', () => {
+  assert.equal(phase1.formatByteSize(512), '512 B');
+  assert.equal(phase1.formatByteSize(2048), '2.0 KB');
+  assert.equal(phase1.formatByteSize(1572864), '1.50 MB');
+
+  const snap = {
+    decks: [{ id: 1, name: 'Test' }],
+    models: [{ id: 2, name: 'Basic' }],
+    notes: [{ id: 3, mid: 2, flds: ['Q', 'A'] }],
+    cards: [{ id: 4, nid: 3, did: 1 }],
+    reviewLogs: [],
+    media: [{ name: 'img.png', mimeType: 'image/png', base64: 'AAAA' }]
+  };
+  assert.ok(phase1.computeSnapshotSizeBytes(snap) > 80);
+  const validated = persistence.validateBackupSnapshot(snap);
+  assert.equal(Array.isArray(validated.media), true);
+  assert.equal(validated.media.length, 1);
+  assert.equal(validated.media[0].name, 'img.png');
+});
+
+test('R2 Rule 3 & P4/P1 bundle patch verification: new anchors present, old buggy strings removed, Ai() extracts spaced/encoded/HTML-entity images', () => {
+  const bundle = fs.readFileSync(new URL('../assets/index-CDBUcjrH.js', import.meta.url), 'utf8');
+
+  // P4 old anchor gone, new anchor present
+  assert.equal(bundle.includes('r=/<img[^>]+src=["\']?([^"\'>\\s]+)["\']?[^>]*>/gi'), false, 'Old buggy Ai() regex must be removed');
+  assert.equal(bundle.includes('r=/<img[^>]+src=(?:"([^"]+)"|\'([^\']+)\'|([^"\'>\\s]+))[^>]*>/gi'), true, 'New P4 Ai() regex must exist');
+
+  // P1 old anchor gone, new anchor present
+  assert.equal(
+    bundle.includes('let h;try{h=s.exec(`SELECT id, nid, did, ord, type, queue, due, ivl, factor, reps, lapses, left, mod, flags, data FROM cards`)}catch'),
+    false,
+    'Old P1 cards SELECT without odid/odue must be replaced'
+  );
+  assert.equal(
+    bundle.includes('SELECT id, nid, did, ord, type, queue, due, ivl, factor, reps, lapses, left, mod, flags, data, odid, odue FROM cards'),
+    true,
+    'New P1 cards SELECT with odid/odue must exist'
+  );
+  assert.equal(bundle.includes('張條件牌組內的卡片已還原到原牌組'), true, 'P1 restored filtered-deck count message must exist');
+
+  // Execute actual patched Ai() function directly in VM to verify all 3 matching forms
+  const aiMatch = bundle.match(/function Ai\(e\)\{[\s\S]*?return Array\.from\(t\)\}/);
+  assert.ok(aiMatch, 'Patched Ai() must be extractable');
+  const AiFn = vm.runInNewContext(`(${aiMatch[0]})`, { Set, Array, String, Number, parseInt, decodeURIComponent });
+  const extracted = AiFn([
+    '<img src="測試 圖片.png">',
+    '<img src="my%20photo.jpg">',
+    '<img src="cat&amp;dog.png">',
+    '<img src="https://example.com/remote.png">',
+    '[sound:語音 測試.mp3]'
+  ]);
+  assert.ok(extracted.includes('測試 圖片.png'));
+  assert.ok(extracted.includes('my%20photo.jpg'));
+  assert.ok(extracted.includes('my photo.jpg'));
+  assert.ok(extracted.includes('cat&amp;dog.png'));
+  assert.ok(extracted.includes('cat&dog.png'));
+  assert.ok(extracted.includes('語音 測試.mp3'));
+  assert.equal(extracted.includes('https://example.com/remote.png'), false);
+});
+
+test('Rule 5 isTrackableExportBlob excludes card review images/audio/video and allows export formats', () => {
+  assert.equal(phase1.isTrackableExportBlob({ type: 'application/octet-stream' }), true);
+  assert.equal(phase1.isTrackableExportBlob({ type: 'application/zip' }), true);
+  assert.equal(phase1.isTrackableExportBlob({ type: 'application/json;charset=utf-8' }), true);
+  assert.equal(phase1.isTrackableExportBlob({ type: 'text/csv;charset=utf-8' }), true);
+  assert.equal(phase1.isTrackableExportBlob({ type: 'text/plain' }), true);
+  assert.equal(phase1.isTrackableExportBlob({ type: 'image/png' }), false);
+  assert.equal(phase1.isTrackableExportBlob({ type: 'audio/mpeg' }), false);
+  assert.equal(phase1.isTrackableExportBlob({ type: 'video/mp4' }), false);
+  assert.equal(phase1.isTrackableExportBlob({ type: 'font/woff2' }), false);
+});
+
+test('Phase 5 Apple Pencil palm rejection, real 3-direction review swipe classifier, and icon aria-label inference', () => {
+  // Palm rejection
+  assert.equal(phase5.shouldAcceptScratchpadPointer({ pointerType: 'pen', width: 2, height: 2 }, { penOnly: true }), true);
+  assert.equal(phase5.shouldAcceptScratchpadPointer({ pointerType: 'touch', width: 12, height: 12 }, { penOnly: true }), false);
+  assert.equal(phase5.shouldAcceptScratchpadPointer({ pointerType: 'touch', width: 48, height: 42 }, { penOnly: false, palmReject: true }), false);
+  assert.equal(phase5.shouldAcceptScratchpadPointer({ pointerType: 'touch', width: 14, height: 14 }, { penOnly: false, palmReject: true }), true);
+
+  // Swipe classifier (default OFF when disabled, safe edge margin on right swipe, top-only downward swipe)
+  assert.equal(phase5.classifyReviewSwipe({ swipesEnabled: false, dx: -120, dy: 0, dt: 200 }), null);
+  assert.equal(phase5.classifyReviewSwipe({ swipesEnabled: true, dx: -120, dy: 10, dt: 200, startX: 300 }), 'more');
+  assert.equal(phase5.classifyReviewSwipe({ swipesEnabled: true, dx: 120, dy: 5, dt: 200, startX: 100 }), 'undo');
+  assert.equal(phase5.classifyReviewSwipe({ swipesEnabled: true, dx: 120, dy: 5, dt: 200, startX: 12 }), null); // iOS edge back zone
+  assert.equal(phase5.classifyReviewSwipe({ swipesEnabled: true, dx: 5, dy: 120, dt: 200, scrollTop: 0 }), 'scratchpad');
+  assert.equal(phase5.classifyReviewSwipe({ swipesEnabled: true, dx: 5, dy: 120, dt: 200, scrollTop: 80 }), null);
+
+  // Icon button aria-label inference
+  assert.equal(phase5.inferButtonAriaLabel({ ariaLabel: '已有標籤', text: '✕' }), null);
+  assert.equal(phase5.inferButtonAriaLabel({ title: '切換深色模式', hasSvg: true }), '切換深色模式');
+  assert.equal(phase5.inferButtonAriaLabel({ text: '✕', id: 'dlg-x' }), '關閉視窗');
+  assert.equal(phase5.inferButtonAriaLabel({ text: '一般文字按鈕' }), null);
+
+  // Viewport & CSS checks
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /maximum-scale|user-scalable\s*=\s*no/i);
+  const css = fs.readFileSync(new URL('../assets/anki-native-theme.css', import.meta.url), 'utf8');
+  assert.match(css, /100dvh/);
+  assert.match(css, /font-size:\s*16px\s*!important/);
+  assert.match(css, /touch-action:\s*manipulation/);
+  assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+});
+
+
 
 
 

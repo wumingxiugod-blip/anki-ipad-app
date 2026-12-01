@@ -444,11 +444,55 @@
     }
   }
 
-  async function createAutoBackup(reason) {
+  function estimateSnapshotSize(snap) {
+    if (window.__ANKI_PHASE1__ && typeof window.__ANKI_PHASE1__.computeSnapshotSizeBytes === 'function') {
+      return window.__ANKI_PHASE1__.computeSnapshotSizeBytes(snap);
+    }
+    try { return JSON.stringify(snap).length; } catch (e) { return 0; }
+  }
+
+  function formatBytesLocal(bytes) {
+    if (window.__ANKI_PHASE1__ && typeof window.__ANKI_PHASE1__.formatByteSize === 'function') {
+      return window.__ANKI_PHASE1__.formatByteSize(bytes);
+    }
+    var n = Number(bytes || 0);
+    if (!isFinite(n) || n <= 0) return '0 B';
+    if (n < 1024) return Math.round(n) + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / (1024 * 1024)).toFixed(2) + ' MB';
+  }
+
+  function isQuotaError(err) {
+    if (!err) return false;
+    var nm = String(err.name || '');
+    var msg = String(err.message || err || '');
+    return nm === 'QuotaExceededError' || /quota|storage.*full|disk.*full/i.test(nm + ' ' + msg);
+  }
+
+  async function createAutoBackup(reason, options) {
     var db = window.__ANKI_DB__;
     if (!db) return null;
-    var snap = await buildCurrentSnapshotObject();
+    var opts = options || {};
+    var includeMedia = Boolean(opts.includeMedia);
+    var snap;
+    try {
+      snap = await buildCurrentSnapshotObject(includeMedia);
+    } catch (buildErr) {
+      if (isQuotaError(buildErr)) return { quotaExceeded: true, error: buildErr };
+      throw buildErr;
+    }
     if (snap.decks.length === 0 && snap.cards.length === 0) return null;
+
+    var sizeBytes = estimateSnapshotSize(snap);
+    if (includeMedia && navigator.storage && typeof navigator.storage.estimate === 'function') {
+      try {
+        var est = await navigator.storage.estimate();
+        var avail = Number(est.quota || 0) - Number(est.usage || 0);
+        if (avail > 0 && sizeBytes * 1.25 > avail) {
+          return { quotaExceeded: true, sizeBytes: sizeBytes, availableBytes: avail };
+        }
+      } catch (e) {}
+    }
 
     var now = Date.now();
     var entry = {
@@ -459,16 +503,27 @@
       decksCount: snap.decks.length,
       notesCount: snap.notes.length,
       cardsCount: snap.cards.length,
+      includeMedia: includeMedia,
+      mediaCount: Array.isArray(snap.media) ? snap.media.length : 0,
+      sizeBytes: sizeBytes,
       snapshot: snap
     };
 
     var idb = await openAutoBackupDb();
-    await new Promise(function (resolve, reject) {
-      var tx = idb.transaction(AUTOBACKUP_STORE, 'readwrite');
-      tx.objectStore(AUTOBACKUP_STORE).put(entry);
-      tx.oncomplete = function () { resolve(); };
-      tx.onerror = function () { reject(tx.error); };
-    });
+    try {
+      await new Promise(function (resolve, reject) {
+        var tx = idb.transaction(AUTOBACKUP_STORE, 'readwrite');
+        tx.objectStore(AUTOBACKUP_STORE).put(entry);
+        tx.oncomplete = function () { resolve(); };
+        tx.onerror = function () { reject(tx.error); };
+        tx.onabort = function () { reject(tx.error || new Error('QuotaExceededError')); };
+      });
+    } catch (putErr) {
+      if (isQuotaError(putErr)) {
+        return { quotaExceeded: true, sizeBytes: sizeBytes, error: putErr };
+      }
+      throw putErr;
+    }
 
     // Apply retention rotation policy from Preferences
     var all = await listAutoBackups();
@@ -504,12 +559,16 @@
     if (!record || !record.snapshot) throw new Error('找不到指定的自動備份快照');
     var snap = validateBackupSnapshot(record.snapshot);
 
-    // Save a safety backup of current state before overwriting
-    try { await createAutoBackup('還原自動備份前之安全快照'); } catch (e) {}
+    // Save a safety backup of current state before overwriting (metadata-only to stay fast)
+    try { await createAutoBackup('還原自動備份前之安全快照', { includeMedia: false }); } catch (e) {}
 
     window.__ANKI_UNDO_SUSPENDED__ = true;
     try {
-      await db.transaction('rw', [db.decks, db.models, db.notes, db.cards, db.reviewLogs], async function () {
+      var hasMediaPayload = Array.isArray(snap.media);
+      var tables = [db.decks, db.models, db.notes, db.cards, db.reviewLogs];
+      if (hasMediaPayload && db.media) tables.push(db.media);
+
+      await db.transaction('rw', tables, async function () {
         await db.decks.clear();
         await db.models.clear();
         await db.notes.clear();
@@ -520,6 +579,21 @@
         if (snap.notes.length) await db.notes.bulkPut(snap.notes);
         if (snap.cards.length) await db.cards.bulkPut(snap.cards);
         if (snap.reviewLogs.length) await db.reviewLogs.bulkPut(snap.reviewLogs);
+        if (hasMediaPayload && db.media) {
+          await db.media.clear();
+          var mediaItems = [];
+          for (var i = 0; i < snap.media.length; i++) {
+            var mi = snap.media[i];
+            if (!mi || !mi.name || !mi.base64) continue;
+            mediaItems.push({
+              name: mi.name,
+              mimeType: mi.mimeType || 'application/octet-stream',
+              blob: base64ToBlob(mi.base64, mi.mimeType),
+              updatedAt: Number(mi.updatedAt || Date.now())
+            });
+          }
+          if (mediaItems.length) await db.media.bulkPut(mediaItems);
+        }
       });
       await applyRestoredSettings(snap);
     } finally {
@@ -682,7 +756,7 @@
           '</ol>' +
         '</div>' +
         '<div style="background:' + c.bgPanel + ';border:1px solid ' + c.border + ';border-radius:8px;padding:12px 14px;font-size:12px;color:' + c.muted + ';">' +
-          '提示：本 App 已內建 PNG 主畫面圖示（180/192/512px）與完整 Service Worker 離線預快取（v21），安裝後開啟飛航模式仍可複習卡片與使用 FSRS-6 排程。' +
+          '提示：本 App 已內建 PNG 主畫面圖示（180/192/512px）與完整 Service Worker 離線預快取（' + esc((window.__ANKI_BUILD_META__ && window.__ANKI_BUILD_META__.swCacheName) || 'anki-ipad-v22') + '），安裝後開啟飛航模式仍可複習卡片與使用 FSRS-6 排程。' +
         '</div>' +
       '</div>' +
       '<div style="padding:10px 16px;background:' + c.bgTitle + ';border-top:1px solid ' + c.border + ';display:flex;justify-content:flex-end;gap:8px;">' +
@@ -742,22 +816,25 @@
         '</div>'
       : '';
 
+    var buildMeta = window.__ANKI_BUILD_META__ || { appVersion: '22.0', swCacheName: 'anki-ipad-v22', buildTime: '' };
     var autoBackups = await listAutoBackups();
     var autoBackupRowsHtml = autoBackups.length === 0
-      ? '<div style="font-size:12px;color:' + c.muted + ';padding:6px 0;">尚無自動備份紀錄（點擊下方按鈕立即建立，或依偏好設定週期自動建立）。</div>'
-      : autoBackups.slice(0, 8).map(function (ab) {
+      ? '<div style="font-size:12px;color:' + c.muted + ';padding:6px 0;">尚無自動備份紀錄（點擊下方按鈕立即建立，或於匯入／刪除／尋找取代／變更筆記類型等操作前自動建立）。</div>'
+      : autoBackups.slice(0, 12).map(function (ab) {
+          var sz = ab.sizeBytes || estimateSnapshotSize(ab.snapshot);
+          var mediaTag = ab.includeMedia ? (' · 含 ' + (ab.mediaCount || 0) + ' 媒體') : ' · 不含媒體';
           return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid ' + c.border + ';font-size:12px;">' +
             '<div style="min-width:0;">' +
               '<div style="font-weight:500;">' + esc(new Date(ab.createdAt).toLocaleString('zh-TW')) + ' · ' + esc(ab.reason) + '</div>' +
-              '<div style="font-size:11px;color:' + c.muted + ';">' + ab.decksCount + ' 牌組 · ' + ab.notesCount + ' 筆記 · ' + ab.cardsCount + ' 卡片</div>' +
+              '<div style="font-size:11px;color:' + c.muted + ';">' + ab.decksCount + ' 牌組 · ' + ab.notesCount + ' 筆記 · ' + ab.cardsCount + ' 卡片 · ' + esc(formatBytesLocal(sz)) + esc(mediaTag) + '</div>' +
             '</div>' +
-            '<button type="button" data-restore-ab="' + esc(ab.id) + '" data-ab-desc="' + esc(new Date(ab.createdAt).toLocaleString('zh-TW') + '（' + ab.decksCount + ' 牌組 / ' + ab.cardsCount + ' 卡片）') + '" style="padding:4px 10px;font-size:11px;border-radius:4px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;white-space:nowrap;">還原</button>' +
+            '<button type="button" data-restore-ab="' + esc(ab.id) + '" data-ab-desc="' + esc(new Date(ab.createdAt).toLocaleString('zh-TW') + '（' + ab.decksCount + ' 牌組 / ' + ab.cardsCount + ' 卡片 / ' + formatBytesLocal(sz) + '）') + '" style="padding:4px 10px;font-size:11px;border-radius:4px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;white-space:nowrap;">還原</button>' +
           '</div>';
         }).join('');
 
     win.innerHTML =
       '<div style="padding:10px 14px;background:' + c.bgTitle + ';border-bottom:1px solid ' + c.border + ';display:flex;align-items:center;justify-content:space-between;">' +
-        '<span style="font-size:13px;font-weight:600;">🛡️ 資料持久化與備份防護 (v21)</span>' +
+        '<span style="font-size:13px;font-weight:600;">🛡️ 資料持久化與備份防護 (v' + esc(buildMeta.appVersion) + ')</span>' +
         '<button type="button" id="pg-x" style="border:none;background:transparent;color:' + c.muted + ';font-size:15px;cursor:pointer;padding:2px 6px;">✕</button>' +
       '</div>' +
       '<div style="padding:14px 16px;overflow-y:auto;flex:1;min-height:0;font-size:13px;display:flex;flex-direction:column;gap:12px;">' +
@@ -769,7 +846,7 @@
             '<span style="color:' + c.muted + ';">目前資料量</span><span>' + deckCount + ' 個牌組 · ' + cardCount + ' 張卡片 · ' + mediaCount + ' 個媒體檔</span>' +
             '<span style="color:' + c.muted + ';">空間用量 / 配額</span><span>' + esc(usageMb) + ' MB / ' + esc(quotaMb) + ' MB</span>' +
             '<span style="color:' + c.muted + ';">上次完整備份</span><span>' + esc(lastBackupText) + '</span>' +
-            '<span style="color:' + c.muted + ';">離線快取版本</span><span>Service Worker <code>anki-ipad-v21</code>（完整預快取 + IDB 雙層保護）</span>' +
+            '<span style="color:' + c.muted + ';">離線快取版本</span><span>Service Worker <code>' + esc(buildMeta.swCacheName) + '</code>（原子版本鎖定 + IDB 雙層保護）</span>' +
           '</div>' +
         '</div>' +
         '<div style="background:' + c.bgPanel + ';border:1px solid ' + c.border + ';border-radius:6px;padding:12px 14px;">' +
@@ -793,11 +870,14 @@
           '<div id="pg-status" style="margin-top:8px;font-size:12px;color:' + c.muted + ';">提醒：FSRS 狀態與牌組選項已依設定檔隔離並同步鏡像至 IndexedDB；定期下載含媒體備份或 Google Drive 同步可確保萬無一失。</div>' +
         '</div>' +
         '<div style="background:' + c.bgPanel + ';border:1px solid ' + c.border + ';border-radius:6px;padding:12px 14px;">' +
-          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">' +
-            '<strong>🕒 本機輪替自動備份歷史（目前 ' + autoBackups.length + ' 份）</strong>' +
-            '<button type="button" id="pg-create-ab" style="padding:4px 10px;font-size:11px;border-radius:4px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">+ 立即建立本機快照</button>' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">' +
+            '<strong>🕒 本機輪替自動備份與還原點（目前 ' + autoBackups.length + ' 份）</strong>' +
+            '<div style="display:flex;gap:6px;">' +
+              '<button type="button" id="pg-create-ab" style="padding:4px 10px;font-size:11px;border-radius:4px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">+ 建立文字快照</button>' +
+              '<button type="button" id="pg-create-ab-media" style="padding:4px 10px;font-size:11px;border-radius:4px;border:1px solid ' + c.accent + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">+ 建立含媒體快照</button>' +
+            '</div>' +
           '</div>' +
-          '<div style="max-height:150px;overflow-y:auto;">' + autoBackupRowsHtml + '</div>' +
+          '<div style="max-height:170px;overflow-y:auto;">' + autoBackupRowsHtml + '</div>' +
         '</div>' +
         '<div style="background:' + c.bgPanel + ';border:1px solid ' + c.border + ';border-radius:6px;padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">' +
           '<div style="font-size:12px;"><strong>初次使用？</strong> 一鍵匯入含 LaTeX 數學公式、化學式、英文單字與克漏字的體驗牌組。</div>' +
@@ -805,7 +885,7 @@
         '</div>' +
       '</div>' +
       '<div style="padding:10px 16px;background:' + c.bgTitle + ';border-top:1px solid ' + c.border + ';display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
-        '<span style="font-size:11px;color:' + c.muted + ';">非官方 Anki 相容 PWA (v21.0) · 與 AnkiWeb 無隸屬關係</span>' +
+        '<span style="font-size:11px;color:' + c.muted + ';">非官方 Anki 相容 PWA (v' + esc(buildMeta.appVersion) + ') · 與 AnkiWeb 無隸屬關係</span>' +
         '<button type="button" id="pg-close" style="padding:6px 16px;font-size:13px;border-radius:5px;border:1px solid ' + c.border + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;">關閉</button>' +
       '</div>';
 
@@ -845,15 +925,41 @@
     };
     win.querySelector('#pg-create-ab').onclick = async function () {
       try {
-        var ab = await createAutoBackup('手動建立本機快照');
+        var ab = await createAutoBackup('手動建立本機快照', { includeMedia: false });
         if (!ab) { toast('目前尚無牌組資料可快照'); return; }
-        toast('✅ 已建立本機自動備份快照');
+        if (ab.quotaExceeded) {
+          statusEl.style.color = '#f59e0b';
+          statusEl.textContent = '⚠️ 本機空間不足，無法建立快照，建議先按上方「下載完整備份 (.json)」。';
+          return;
+        }
+        toast('✅ 已建立本機文字快照');
         openPersistenceModal(false);
       } catch (err) {
         statusEl.style.color = '#ef4444';
         statusEl.textContent = '❌ 建立快照失敗：' + (err.message || err);
       }
     };
+    var createAbMediaBtn = win.querySelector('#pg-create-ab-media');
+    if (createAbMediaBtn) {
+      createAbMediaBtn.onclick = async function () {
+        try {
+          statusEl.style.color = c.muted;
+          statusEl.textContent = '正在封裝含媒體本機快照...';
+          var ab = await createAutoBackup('手動建立含媒體快照', { includeMedia: true });
+          if (!ab) { toast('目前尚無牌組資料可快照'); return; }
+          if (ab.quotaExceeded) {
+            statusEl.style.color = '#f59e0b';
+            statusEl.textContent = '⚠️ 本機空間不足，無法寫入含媒體快照，請改用「下載完整備份 (.json)」匯出。';
+            return;
+          }
+          toast('✅ 已建立含媒體本機快照');
+          openPersistenceModal(false);
+        } catch (err) {
+          statusEl.style.color = '#ef4444';
+          statusEl.textContent = '❌ 建立含媒體快照失敗：' + (err.message || err);
+        }
+      };
+    }
     win.querySelectorAll('[data-restore-ab]').forEach(function (btn) {
       btn.onclick = async function () {
         var id = btn.getAttribute('data-restore-ab');

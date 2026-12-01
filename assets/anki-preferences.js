@@ -246,9 +246,26 @@
               '</select>'
             )
           ) +
-          fieldset('更新',
-            chk('checkAppUpdate', '檢查程式更新', '由瀏覽器 Service Worker 自動管理') +
-            chk('checkAddonUpdate', '檢查附加元件更新', '桌面版 Python 外掛專屬')
+          fieldset('版本與離線快取更新',
+            (function () {
+              var bm = window.__ANKI_BUILD_META__ || { appVersion: '22.0', swCacheName: 'anki-ipad-v22', buildTime: '未知', precacheCount: 0 };
+              var fmtTime = bm.buildTime && bm.buildTime !== '未知'
+                ? (function () { try { return new Date(bm.buildTime).toLocaleString('zh-TW'); } catch (e) { return bm.buildTime; } })()
+                : '未知';
+              return (
+                '<div style="display:grid;grid-template-columns:130px 1fr;row-gap:5px;font-size:12px;margin-bottom:10px;">' +
+                  '<span style="color:' + muted + ';">App 版本</span><span><strong id="anki-pref-app-ver">v' + esc(bm.appVersion) + '</strong></span>' +
+                  '<span style="color:' + muted + ';">SW 快取版本</span><span><code id="anki-pref-sw-ver">' + esc(bm.swCacheName) + '</code></span>' +
+                  '<span style="color:' + muted + ';">Build 時間</span><span id="anki-pref-build-time">' + esc(fmtTime) + '</span>' +
+                '</div>' +
+                '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">' +
+                  '<button type="button" id="anki-pref-check-update" style="padding:5px 12px;font-size:12px;font-weight:600;border-radius:5px;border:none;background:' + accent + ';color:#fff;cursor:pointer;">🔄 檢查更新</button>' +
+                  '<button type="button" id="anki-pref-apply-update" style="display:none;padding:5px 12px;font-size:12px;font-weight:600;border-radius:5px;border:none;background:#059669;color:#fff;cursor:pointer;">⬆️ 套用新版本並重載</button>' +
+                  '<button type="button" id="anki-pref-clear-cache" style="padding:5px 12px;font-size:12px;border-radius:5px;border:1px solid ' + border + ';background:' + bgBtn + ';color:' + text + ';cursor:pointer;">🧹 清除快取並重新載入</button>' +
+                '</div>' +
+                '<div id="anki-pref-sw-status" style="margin-top:6px;font-size:11px;color:' + muted + ';">採用原子版本快取鎖定，偵測到新版時會提示您手動更新，避免模組新舊混版。</div>'
+              );
+            })()
           ) +
           fieldset('使用者介面',
             row('佈景主題',
@@ -332,15 +349,21 @@
       } else if (activeTab === 'backups') {
         bodyHtml =
           fieldset('本機輪替自動備份（儲存於獨立 IndexedDB）',
-            '<p style="margin:0 0 10px;font-size:12px;color:' + muted + ';">系統會依下方設定定期建立本機自動快照並依每日／每週／每月策略自動輪替，亦於 Google Drive 同步、資料庫修復或 FSRS 重新排程前自動備份。</p>' +
+            '<p style="margin:0 0 10px;font-size:12px;color:' + muted + ';line-height:1.5;">系統會依下方設定定期建立本機自動快照並自動輪替，亦會於 <strong>匯入、刪除牌組／筆記類型、尋找取代、變更筆記類型、清除空卡片、批次刪除與清除未使用媒體</strong> 前自動建立快照（刪除牌組／清除未使用媒體前會自動改建含媒體快照）。</p>' +
             row('自動備份間隔（分鐘）：', '<input type="number" min="5" max="1440" data-pref-num="autoBackupInterval" value="' + esc(prefs.autoBackupInterval) + '" style="' + inputStyle + '" />') +
             row('每日保留備份數量：', '<input type="number" min="1" max="50" data-pref-num="dailyBackups" value="' + esc(prefs.dailyBackups) + '" style="' + inputStyle + '" />') +
             row('每週保留備份數量：', '<input type="number" min="0" max="50" data-pref-num="weeklyBackups" value="' + esc(prefs.weeklyBackups) + '" style="' + inputStyle + '" />') +
             row('每月保留備份數量：', '<input type="number" min="0" max="50" data-pref-num="monthlyBackups" value="' + esc(prefs.monthlyBackups) + '" style="' + inputStyle + '" />') +
             '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">' +
-              '<button type="button" id="anki-pref-open-backups" style="padding:6px 12px;font-size:12px;border-radius:5px;border:1px solid ' + accent + ';background:' + bgBtn + ';color:' + text + ';cursor:pointer;">檢視自動備份歷史與還原</button>' +
+              '<button type="button" id="anki-pref-create-snap" style="padding:6px 12px;font-size:12px;border-radius:5px;border:1px solid ' + border + ';background:' + bgBtn + ';color:' + text + ';cursor:pointer;">+ 建立文字快照</button>' +
+              '<button type="button" id="anki-pref-create-snap-media" style="padding:6px 12px;font-size:12px;border-radius:5px;border:1px solid ' + accent + ';background:' + bgBtn + ';color:' + text + ';cursor:pointer;">+ 建立含媒體快照</button>' +
+              '<button type="button" id="anki-pref-open-backups" style="padding:6px 12px;font-size:12px;border-radius:5px;border:1px solid ' + border + ';background:' + bgBtn + ';color:' + text + ';cursor:pointer;">開啟完整備份防護視窗</button>' +
               '<button type="button" id="anki-pref-open-export" style="padding:6px 12px;font-size:12px;border-radius:5px;border:1px solid ' + border + ';background:' + bgBtn + ';color:' + text + ';cursor:pointer;">匯出 .colpkg / .apkg / .txt</button>' +
             '</div>'
+          ) +
+          fieldset('還原點清單（時間、卡片數、大小與一鍵還原）',
+            '<div id="anki-pref-restore-list" style="max-height:190px;overflow-y:auto;font-size:12px;color:' + muted + ';">正在載入本機還原點...</div>' +
+            '<div id="anki-pref-restore-status" style="margin-top:6px;font-size:11px;color:' + muted + ';"></div>'
           ) +
           fieldset('附註',
             '<p style="margin:0;font-size:12px;color:' + muted + ';">清除瀏覽器網站資料會一併移除本機 IndexedDB，建議定期下載完整備份檔或使用 Google Drive 同步。</p>'
@@ -445,6 +468,55 @@
         };
       }
 
+      var checkUpdateBtn = overlay.querySelector('#anki-pref-check-update');
+      var applyUpdateBtn = overlay.querySelector('#anki-pref-apply-update');
+      var clearCacheBtn = overlay.querySelector('#anki-pref-clear-cache');
+      var swStatusEl = overlay.querySelector('#anki-pref-sw-status');
+      if (checkUpdateBtn && window.__ANKI_SW_MANAGER__) {
+        window.__ANKI_SW_MANAGER__.getVersionInfo().then(function (info) {
+          if (!info) return;
+          var av = overlay.querySelector('#anki-pref-app-ver');
+          var sv = overlay.querySelector('#anki-pref-sw-ver');
+          var bt = overlay.querySelector('#anki-pref-build-time');
+          if (av && info.appVersion) av.textContent = 'v' + info.appVersion;
+          if (sv && info.swCacheName) sv.textContent = info.swCacheName + (info.precacheCount ? ('（' + info.precacheCount + ' 項資源）') : '');
+          if (bt && info.buildTime && info.buildTime !== '未知') {
+            try { bt.textContent = new Date(info.buildTime).toLocaleString('zh-TW'); } catch (e) { bt.textContent = info.buildTime; }
+          }
+          if (applyUpdateBtn && info.hasWaitingUpdate) {
+            applyUpdateBtn.style.display = 'inline-block';
+          }
+        }).catch(function () {});
+
+        checkUpdateBtn.onclick = async function () {
+          if (swStatusEl) swStatusEl.textContent = '正在向伺服器檢查最新 Service Worker 版本...';
+          var res = await window.__ANKI_SW_MANAGER__.checkForUpdate();
+          if (!swStatusEl) return;
+          if (res && res.status === 'update-available') {
+            swStatusEl.style.color = '#10b981';
+            swStatusEl.textContent = '🆕 偵測到新版本已就緒！請點擊「套用新版本並重載」。';
+            if (applyUpdateBtn) applyUpdateBtn.style.display = 'inline-block';
+          } else if (res && res.status === 'installing') {
+            swStatusEl.textContent = '正在背景下載新版本快取，完成後將顯示更新提示條...';
+          } else if (res && res.status === 'up-to-date') {
+            swStatusEl.style.color = '#10b981';
+            swStatusEl.textContent = '✅ 目前已是最新版本。';
+          } else {
+            swStatusEl.textContent = '目前無法連線檢查更新（可能為離線模式）。';
+          }
+        };
+      }
+      if (applyUpdateBtn && window.__ANKI_SW_MANAGER__) {
+        applyUpdateBtn.onclick = function () {
+          window.__ANKI_SW_MANAGER__.applyWaitingUpdate();
+        };
+      }
+      if (clearCacheBtn && window.__ANKI_SW_MANAGER__) {
+        clearCacheBtn.onclick = function () {
+          window.__ANKI_SW_MANAGER__.clearCacheAndReload();
+        };
+      }
+
       var openProfBtn = overlay.querySelector('#anki-pref-open-profiles');
       if (openProfBtn) {
         openProfBtn.onclick = function () {
@@ -471,6 +543,105 @@
         openExportBtn.onclick = function () {
           overlay.remove();
           if (window.__ANKI_OPEN_EXPORT_TOOLS__) window.__ANKI_OPEN_EXPORT_TOOLS__();
+        };
+      }
+
+      var prefRestoreList = overlay.querySelector('#anki-pref-restore-list');
+      var prefRestoreStatus = overlay.querySelector('#anki-pref-restore-status');
+      function formatPrefBytes(n) {
+        if (window.__ANKI_PHASE1__ && typeof window.__ANKI_PHASE1__.formatByteSize === 'function') {
+          return window.__ANKI_PHASE1__.formatByteSize(n);
+        }
+        var num = Number(n) || 0;
+        if (num < 1024) return num + ' B';
+        if (num < 1024 * 1024) return (num / 1024).toFixed(1) + ' KB';
+        return (num / (1024 * 1024)).toFixed(2) + ' MB';
+      }
+      async function refreshPrefRestoreList() {
+        if (!prefRestoreList) return;
+        if (typeof window.__ANKI_LIST_AUTO_BACKUPS__ !== 'function') {
+          prefRestoreList.textContent = '自動備份模組尚未就緒。';
+          return;
+        }
+        try {
+          var list = await window.__ANKI_LIST_AUTO_BACKUPS__();
+          if (!list || list.length === 0) {
+            prefRestoreList.innerHTML = '<div style="padding:4px 0;color:' + muted + ';">尚無還原點。點擊上方「+ 建立文字快照」或執行匯入／刪除等操作時會自動建立。</div>';
+            return;
+          }
+          prefRestoreList.innerHTML = list.slice(0, 12).map(function (ab) {
+            var sz = ab.sizeBytes || (window.__ANKI_PHASE1__ ? window.__ANKI_PHASE1__.computeSnapshotSizeBytes(ab.snapshot) : 0);
+            var mediaTag = ab.includeMedia ? (' · 含 ' + (ab.mediaCount || 0) + ' 媒體') : ' · 不含媒體';
+            var timeStr = new Date(ab.createdAt).toLocaleString('zh-TW');
+            return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid ' + border + ';">' +
+              '<div style="min-width:0;color:' + text + ';">' +
+                '<div style="font-weight:500;">' + esc(timeStr) + ' · ' + esc(ab.reason) + '</div>' +
+                '<div style="font-size:11px;color:' + muted + ';">' + (ab.decksCount || 0) + ' 牌組 · ' + (ab.cardsCount || 0) + ' 卡片 · ' + esc(formatPrefBytes(sz)) + esc(mediaTag) + '</div>' +
+              '</div>' +
+              '<button type="button" data-pref-restore-id="' + esc(ab.id) + '" data-pref-restore-desc="' + esc(timeStr + '（' + (ab.cardsCount || 0) + ' 張卡片 / ' + formatPrefBytes(sz) + '）') + '" style="padding:4px 10px;font-size:11px;border-radius:4px;border:1px solid ' + accent + ';background:' + bgBtn + ';color:' + text + ';cursor:pointer;white-space:nowrap;">一鍵還原</button>' +
+            '</div>';
+          }).join('');
+          prefRestoreList.querySelectorAll('[data-pref-restore-id]').forEach(function (btn) {
+            btn.onclick = async function () {
+              var id = btn.getAttribute('data-pref-restore-id');
+              var desc = btn.getAttribute('data-pref-restore-desc') || id;
+              if (!window.confirm('確定要還原至還原點：\n' + desc + '\n\n系統在覆蓋前會先自動保存目前狀態快照。')) return;
+              try {
+                if (prefRestoreStatus) { prefRestoreStatus.style.color = muted; prefRestoreStatus.textContent = '正在還原快照...'; }
+                await window.__ANKI_RESTORE_AUTO_BACKUP__(id);
+                if (prefRestoreStatus) { prefRestoreStatus.style.color = '#10b981'; prefRestoreStatus.textContent = '✅ 還原完成，即將重新載入...'; }
+                setTimeout(function () { window.location.reload(); }, 800);
+              } catch (err) {
+                if (prefRestoreStatus) { prefRestoreStatus.style.color = '#ef4444'; prefRestoreStatus.textContent = '❌ 還原失敗：' + (err && err.message ? err.message : err); }
+              }
+            };
+          });
+        } catch (err) {
+          prefRestoreList.textContent = '載入還原點失敗：' + (err && err.message ? err.message : err);
+        }
+      }
+      if (prefRestoreList) {
+        refreshPrefRestoreList();
+      }
+      var createSnapBtn = overlay.querySelector('#anki-pref-create-snap');
+      if (createSnapBtn && typeof window.__ANKI_CREATE_AUTO_BACKUP__ === 'function') {
+        createSnapBtn.onclick = async function () {
+          try {
+            var ab = await window.__ANKI_CREATE_AUTO_BACKUP__('偏好設定手動文字快照', { includeMedia: false });
+            if (!ab) {
+              if (prefRestoreStatus) prefRestoreStatus.textContent = '目前尚無牌組資料可建立快照。';
+              return;
+            }
+            if (ab.quotaExceeded) {
+              if (prefRestoreStatus) { prefRestoreStatus.style.color = '#f59e0b'; prefRestoreStatus.textContent = '⚠️ 本機空間不足，建議改用「匯出 .colpkg / .apkg / .txt」。'; }
+              return;
+            }
+            if (prefRestoreStatus) { prefRestoreStatus.style.color = '#10b981'; prefRestoreStatus.textContent = '✅ 已建立文字快照。'; }
+            refreshPrefRestoreList();
+          } catch (e) {
+            if (prefRestoreStatus) { prefRestoreStatus.style.color = '#ef4444'; prefRestoreStatus.textContent = '❌ 建立快照失敗：' + (e.message || e); }
+          }
+        };
+      }
+      var createSnapMediaBtn = overlay.querySelector('#anki-pref-create-snap-media');
+      if (createSnapMediaBtn && typeof window.__ANKI_CREATE_AUTO_BACKUP__ === 'function') {
+        createSnapMediaBtn.onclick = async function () {
+          try {
+            if (prefRestoreStatus) { prefRestoreStatus.style.color = muted; prefRestoreStatus.textContent = '正在建立含媒體快照...'; }
+            var ab = await window.__ANKI_CREATE_AUTO_BACKUP__('偏好設定手動含媒體快照', { includeMedia: true });
+            if (!ab) {
+              if (prefRestoreStatus) prefRestoreStatus.textContent = '目前尚無牌組資料可建立快照。';
+              return;
+            }
+            if (ab.quotaExceeded) {
+              if (prefRestoreStatus) { prefRestoreStatus.style.color = '#f59e0b'; prefRestoreStatus.textContent = '⚠️ 本機空間不足，無法儲存含媒體快照，請改為先匯出備份檔。'; }
+              return;
+            }
+            if (prefRestoreStatus) { prefRestoreStatus.style.color = '#10b981'; prefRestoreStatus.textContent = '✅ 已建立含媒體快照。'; }
+            refreshPrefRestoreList();
+          } catch (e) {
+            if (prefRestoreStatus) { prefRestoreStatus.style.color = '#ef4444'; prefRestoreStatus.textContent = '❌ 建立含媒體快照失敗：' + (e.message || e); }
+          }
         };
       }
 

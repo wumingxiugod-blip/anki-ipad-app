@@ -690,7 +690,11 @@
       var delBtn = shell.body.querySelector('#cm-del-btn');
       if (delBtn && unused.length > 0) {
         delBtn.onclick = async function () {
-          if (!window.confirm('確定要刪除 ' + unused.length + ' 個未使用的媒體檔案以釋放空間嗎？')) return;
+          if (!window.confirm('確定要刪除 ' + unused.length + ' 個未使用的媒體檔案以釋放空間嗎？\n（系統將在刪除前嘗試建立含媒體之安全快照）')) return;
+          if (typeof window.__ANKI_PRE_DESTRUCTIVE_SNAPSHOT__ === 'function') {
+            var guard = await window.__ANKI_PRE_DESTRUCTIVE_SNAPSHOT__('清除未使用媒體前自動快照（含媒體）', true);
+            if (guard && guard.cancelled) return;
+          }
           await db.media.bulkDelete(unused);
           await runAudit();
         };
@@ -1411,6 +1415,10 @@
 
     shell.body.querySelector('#ec-cancel').onclick = function () { shell.overlay.remove(); };
     shell.body.querySelector('#ec-del').onclick = async function () {
+      if (typeof window.__ANKI_PRE_DESTRUCTIVE_SNAPSHOT__ === 'function') {
+        var guard = await window.__ANKI_PRE_DESTRUCTIVE_SNAPSHOT__('清理空白卡片前自動快照', false);
+        if (guard && guard.cancelled) return;
+      }
       var keepNotes = shell.body.querySelector('#ec-keep-notes').checked;
       var delCardIds = emptyList.map(function (x) { return x.card.id; });
       var delSet = new Set(delCardIds);

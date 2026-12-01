@@ -725,7 +725,7 @@ html.dark header.border-b.backdrop-blur-md .bg-stone-100 {
   [data-anki-browser="true"] [data-anki-pane="sidebar"] input[type="text"],
   [data-anki-browser="true"] [data-anki-pane="editor"] textarea,
   [data-anki-browser="true"] [data-anki-pane="editor"] input[type="text"] {
-    font-size: 15px !important;
+    font-size: 16px !important;
     padding-top: 7px !important;
     padding-bottom: 7px !important;
   }
@@ -855,6 +855,102 @@ html.anki-pref-hide-remaining .anki-remaining-counts {
     display: none !important;
   }
 }
+
+/* ==========================================================================
+   9. PHASE 5 (v23): iPadOS SAFARI VIEWPORT (100dvh), 16px INPUT ANTI-ZOOM,
+      TOUCH-ACTION MANIPULATION, FOCUS-VISIBLE & PREFERS-REDUCED-MOTION
+   ========================================================================== */
+html, body, #root {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.h-screen {
+  height: 100vh;
+  height: 100dvh !important;
+}
+
+.min-h-screen {
+  min-height: 100vh;
+  min-height: 100dvh !important;
+}
+
+button,
+a,
+[role="button"],
+input,
+select,
+textarea,
+label,
+.anki-native-rate-btn,
+.anki-native-show-answer {
+  touch-action: manipulation;
+}
+
+/* Prevent iPadOS / iOS Safari auto-zoom on form field focus (requires >= 16px) */
+@media (pointer: coarse), (max-width: 1024px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+  textarea,
+  select,
+  [contenteditable="true"] {
+    font-size: 16px !important;
+  }
+}
+
+/* Accessible keyboard & Switch Control focus indicator */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--anki-accent);
+  outline-offset: 2px;
+}
+
+/* Respect OS-level prefers-reduced-motion automatically */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Reviewer clickable Scratchpad button (for iPad without external keyboard) */
+#anki-reviewer-scratchpad-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 36px;
+  min-width: 40px;
+  padding: 5px 11px;
+  border-radius: 7px;
+  border: 1px solid var(--anki-border);
+  background: var(--anki-bg-surface);
+  color: var(--anki-text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+}
+#anki-reviewer-scratchpad-btn:hover {
+  background: var(--anki-bg-hover);
+}
+#anki-reviewer-scratchpad-btn.anki-scratchpad-floating {
+  position: fixed;
+  right: 16px;
+  bottom: calc(82px + env(safe-area-inset-bottom, 0px));
+  z-index: 9975;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border-color: var(--anki-accent);
+}
+
 
 
 

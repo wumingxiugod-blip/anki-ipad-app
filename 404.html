@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-TW">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Anki for iPad - 重新導向中</title>
+    <script>
+      (function () {
+        // GitHub Pages SPA fallback: preserves deep path for both root domain and /<repo>/ subpath
+        var loc = window.location;
+        var isGhPages = /\.github\.io$/i.test(loc.hostname);
+        var segs = loc.pathname.split('/').filter(Boolean);
+        var keep = isGhPages && segs.length > 0 ? 1 : 0;
+        var base = '/' + segs.slice(0, keep).join('/') + (keep > 0 ? '/' : '');
+        var rest = segs.slice(keep).join('/');
+        if (!rest || /\.(js|css|wasm|png|svg|woff2?|json|ico|map)$/i.test(rest)) {
+          return;
+        }
+        var target = loc.origin + base + '?anki_spa_path=' + encodeURIComponent('/' + rest + (loc.search || '')) + (loc.hash || '');
+        loc.replace(target);
+      })();
+    </script>
+  </head>
+  <body style="font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang TC',sans-serif;background:#1c1c1e;color:#f4f4f5;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px;text-align:center;">
+    <div>
+      <p style="font-size:15px;margin:0 0 12px;">正在返回 Anki for iPad 主畫面...</p>
+      <a href="./" style="color:#60a5fa;font-size:14px;">若未自動跳轉，請點此返回</a>
+    </div>
+  </body>
+</html>

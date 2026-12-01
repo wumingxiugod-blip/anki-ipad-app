@@ -255,11 +255,15 @@
           '<div>' +
             '<label for="ex-fmt" style="display:block;font-size:12px;color:' + c.muted + ';margin-bottom:4px;">匯出格式</label>' +
             '<select id="ex-fmt" style="' + inp + '">' +
-              '<option value="colpkg">Anki 集合封存檔 (*.colpkg) — Anki 2.1+ 相容 SQLite（collection.anki21 / anki2，含 due 日數、dconf 與 revlog）</option>' +
-              '<option value="apkg">Anki 牌組套件 (*.apkg) — 單一／全部牌組（collection.anki21 / anki2）</option>' +
-              '<option value="txt"' + (selectedNoteIds ? ' selected' : '') + '>純文字筆記 (*.txt / TSV) — 含官方 #separator:tab / #html 標頭</option>' +
-              '<option value="csv_cards">卡片明細試算表 (*.csv) — 含每張卡之排程間隔、複習次數與旗標</option>' +
-              '<option value="json">本機完整備份 (*.json) — 含 FSRS-6 S/D 狀態、21 項權重、選項與內嵌媒體</option>' +
+              (selectedNoteIds
+                ? '<option value="apkg" selected>Anki 牌組套件 (*.apkg) — 僅匯出已選取的 ' + selectedNoteIds.length + ' 則筆記（含排程、媒體與標籤）</option>' +
+                  '<option value="txt">純文字筆記 (*.txt / TSV) — 僅匯出已選取筆記（含官方 #separator:tab / #html 標頭）</option>' +
+                  '<option value="csv_cards">卡片明細試算表 (*.csv) — 僅匯出已選取卡片</option>'
+                : '<option value="colpkg">Anki 集合封存檔 (*.colpkg) — Anki 2.1+ 相容 SQLite（collection.anki21 / anki2，含 due 日數、dconf 與 revlog）</option>' +
+                  '<option value="apkg">Anki 牌組套件 (*.apkg) — 單一／全部牌組（collection.anki21 / anki2）</option>' +
+                  '<option value="txt">純文字筆記 (*.txt / TSV) — 含官方 #separator:tab / #html 標頭</option>' +
+                  '<option value="csv_cards">卡片明細試算表 (*.csv) — 含每張卡之排程間隔、複習次數與旗標</option>' +
+                  '<option value="json">本機完整備份 (*.json) — 含 FSRS-6 S/D 狀態、21 項權重、選項與內嵌媒體</option>') +
             '</select>' +
           '</div>' +
           '<div id="ex-deck-row" style="' + (selectedNoteIds ? 'display:none;' : '') + '">' +
@@ -283,7 +287,7 @@
           '<div style="font-size:12px;font-weight:600;">🔁 桌面版 Anki 雙向交換（.colpkg / .apkg 合併匯入）</div>' +
           '<div style="font-size:11px;color:' + c.muted + ';line-height:1.5;">從桌面版 Anki 匯出 <code>.colpkg</code> 或 <code>.apkg</code>（匯入支援 <code>anki21b</code> zstd 解壓與 <code>anki21/anki2</code>）後直接在此合併：依 <code>guid</code> 去重、轉換 <code>due</code> 日數與 <code>dconf</code>，並自 <code>revlog</code> 重算 FSRS 記憶狀態（匯入前自動建立本機備份）。</div>' +
           '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
-            '<label style="padding:6px 12px;font-size:12px;border-radius:5px;border:1px solid ' + c.accent + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;display:inline-flex;align-items:center;">📥 選擇桌面版 .colpkg / .apkg 合併匯入<input type="file" id="ex-desktop-import" accept=".apkg,.colpkg" style="display:none;" /></label>' +
+            '<label style="padding:6px 12px;font-size:12px;border-radius:5px;border:1px solid ' + c.accent + ';background:' + c.bgBtn + ';color:' + c.text + ';cursor:pointer;display:inline-flex;align-items:center;">📥 選擇桌面版 .colpkg / .apkg 合併匯入<input type="file" id="ex-desktop-import" accept=".apkg,.colpkg,.zip,application/octet-stream,application/zip,*/*" style="display:none;" /></label>' +
           '</div>' +
         '</div>' +
         '<div id="ex-status" style="padding:9px 12px;border-radius:6px;background:' + c.bgPanel + ';border:1px solid ' + c.border + ';font-size:12px;color:' + c.muted + ';">說明：匯出 <code>.colpkg / .apkg</code> 採 Anki 2.1 相容 SQLite（同時寫入 <code>collection.anki21</code> 與 <code>collection.anki2</code>，非 zstd <code>anki21b</code>），自動歸還篩選牌組原卡並將 due 轉為標準日數；桌面版匯入後可依 <code>revlog</code> 重算 FSRS（完整 FSRS-6 S/D 快照另存於 JSON 與 Google Drive）。</div>' +
@@ -397,18 +401,29 @@
           throw new Error('APKG/COLPKG 封裝引擎尚未就緒');
         }
         statusEl.style.color = c.text;
-        var out = await window.__ANKI_EXPORT_APKG__({
-          deckId: fmt === 'colpkg' ? 'all' : (deckVal === 'all' ? 'all' : Number(deckVal)),
-          includeSubdecks: true,
-          includeScheduling: fmt === 'colpkg' ? true : win.querySelector('#ex-sched').checked,
-          includeMedia: win.querySelector('#ex-media').checked,
-          extension: fmt === 'colpkg' ? '.colpkg' : '.apkg',
-          onProgress: function (p) {
-            statusEl.textContent = (p && p.stage ? p.stage : '處理中...') + (p && p.percent != null ? ' (' + p.percent + '%)' : '');
-          }
-        });
+        var out;
+        if (selectedNoteIds && fmt === 'apkg') {
+          out = await exportSelectedNotesApkg(selectedNoteIds, {
+            includeScheduling: win.querySelector('#ex-sched').checked,
+            includeMedia: win.querySelector('#ex-media').checked,
+            onProgress: function (p) {
+              statusEl.textContent = (p && p.stage ? p.stage : '處理中...') + (p && p.percent != null ? ' (' + p.percent + '%)' : '');
+            }
+          });
+        } else {
+          out = await window.__ANKI_EXPORT_APKG__({
+            deckId: fmt === 'colpkg' ? 'all' : (deckVal === 'all' ? 'all' : Number(deckVal)),
+            includeSubdecks: true,
+            includeScheduling: fmt === 'colpkg' ? true : win.querySelector('#ex-sched').checked,
+            includeMedia: win.querySelector('#ex-media').checked,
+            extension: fmt === 'colpkg' ? '.colpkg' : '.apkg',
+            onProgress: function (p) {
+              statusEl.textContent = (p && p.stage ? p.stage : '處理中...') + (p && p.percent != null ? ' (' + p.percent + '%)' : '');
+            }
+          });
+        }
         statusEl.style.color = '#10b981';
-        statusEl.textContent = '✅ 已下載 ' + out.filename + '（' + out.decksCount + ' 牌組、' + out.cardsCount + ' 卡片、' + out.mediaCount + ' 媒體）。';
+        statusEl.textContent = '✅ 已封裝完成 ' + out.filename + '（' + out.decksCount + ' 牌組、' + out.notesCount + ' 筆記、' + out.cardsCount + ' 卡片、' + out.mediaCount + ' 媒體）。';
       } catch (err) {
         statusEl.style.color = '#ef4444';
         statusEl.textContent = '❌ 匯出失敗：' + (err && err.message ? err.message : String(err));
@@ -416,7 +431,75 @@
     };
   }
 
+  async function exportSelectedNotesApkg(selectedNoteIds, opts) {
+    var db = window.__ANKI_DB__;
+    if (!db || typeof window.__ANKI_EXPORT_APKG__ !== 'function') {
+      throw new Error('APKG 封裝引擎尚未就緒');
+    }
+    var ids = Array.isArray(selectedNoteIds) ? selectedNoteIds.map(Number).filter(isFinite) : [];
+    if (ids.length === 0) {
+      throw new Error('尚未選取任何筆記');
+    }
+    var o = opts || {};
+    var allCards = await db.cards.toArray();
+    var allDecks = await db.decks.toArray();
+    var subset = (window.__ANKI_PHASE1__ && typeof window.__ANKI_PHASE1__.buildScopedExportSubset === 'function')
+      ? window.__ANKI_PHASE1__.buildScopedExportSubset(allCards, allDecks, ids)
+      : (function () {
+          var s = new Set(ids);
+          var c = allCards.filter(function (x) { return x && s.has(Number(x.nid)); });
+          var dSet = new Set(c.map(function (x) { return Number(x.odid != null ? x.odid : x.did); }));
+          var d = allDecks.filter(function (x) { return x && !x.isFiltered && dSet.has(Number(x.id)); });
+          return { cards: c, decks: d, noteCount: s.size, cardCount: c.length };
+        })();
+
+    if (subset.cards.length === 0 || subset.decks.length === 0) {
+      throw new Error('選取的筆記沒有對應的可匯出卡片或牌組');
+    }
+
+    var dateTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    var customName = 'Anki_選取筆記_' + subset.noteCount + '則_' + dateTag + '.apkg';
+
+    var origDecksToArray = db.decks.toArray;
+    var origCardsToArray = db.cards.toArray;
+    var decksIntercepted = false;
+    var cardsIntercepted = false;
+
+    db.decks.toArray = function () {
+      if (!decksIntercepted) {
+        decksIntercepted = true;
+        return Promise.resolve(subset.decks.slice());
+      }
+      return origDecksToArray.apply(db.decks, arguments);
+    };
+    db.cards.toArray = function () {
+      if (!cardsIntercepted) {
+        cardsIntercepted = true;
+        return Promise.resolve(subset.cards.slice());
+      }
+      return origCardsToArray.apply(db.cards, arguments);
+    };
+    window.__ANKI_EXPORT_OVERRIDE_FILENAME__ = customName;
+
+    try {
+      var res = await window.__ANKI_EXPORT_APKG__({
+        deckId: 'all',
+        includeSubdecks: true,
+        includeScheduling: o.includeScheduling !== false,
+        includeMedia: o.includeMedia !== false,
+        extension: '.apkg',
+        onProgress: o.onProgress
+      });
+      return Object.assign({}, res, { filename: customName });
+    } finally {
+      db.decks.toArray = origDecksToArray;
+      db.cards.toArray = origCardsToArray;
+      window.__ANKI_EXPORT_OVERRIDE_FILENAME__ = null;
+    }
+  }
+
   window.__ANKI_OPEN_EXPORT_TOOLS__ = openExportToolsModal;
+  window.__ANKI_EXPORT_SELECTED_NOTES_APKG__ = exportSelectedNotesApkg;
   window.__ANKI_EXPORT_PLAIN_TEXT__ = exportNotesToPlainText;
   window.__ANKI_EXPORT_CARDS_CSV__ = exportCardsToCsv;
 })();

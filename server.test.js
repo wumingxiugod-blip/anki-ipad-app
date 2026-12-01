@@ -49,10 +49,37 @@ test('serves index.html, PNG PWA icons, deduplicated WASM, vendored offline libs
   const manifest = await fetch(`${baseUrl}/manifest.json`);
   assert.equal(manifest.status, 200);
   const manifestJson = await manifest.json();
-  assert.equal(manifestJson.id, '/');
+  assert.equal(manifestJson.id, './');
+  assert.equal(manifestJson.start_url, './');
+  assert.equal(manifestJson.scope, './');
   assert.equal(manifestJson.display, 'standalone');
+  assert.ok(manifestJson.icons.every((i) => typeof i.src === 'string' && i.src.startsWith('./')));
   assert.ok(manifestJson.icons.some((i) => i.sizes === '192x192' && i.type === 'image/png'));
   assert.ok(manifestJson.icons.some((i) => i.sizes === '512x512' && i.purpose === 'maskable'));
+
+  // Phase 1.4: 404.html, sw.js (no-cache), build metadata, and phase1 safety module
+  const fallback404 = await fetch(`${baseUrl}/404.html`);
+  assert.equal(fallback404.status, 200);
+  assert.match(fallback404.headers.get('content-type') || '', /text\/html/);
+  assert.match(fallback404.headers.get('cache-control') || '', /no-cache/);
+  const fallbackBody = await fallback404.text();
+  assert.match(fallbackBody, /anki_spa_path/);
+
+  const swRes = await fetch(`${baseUrl}/sw.js`);
+  assert.equal(swRes.status, 200);
+  assert.match(swRes.headers.get('cache-control') || '', /no-cache/);
+  const swText = await swRes.text();
+  assert.match(swText, /anki-ipad-v23/);
+
+  const buildMetaRes = await fetch(`${baseUrl}/assets/anki-build-meta.js`);
+  assert.equal(buildMetaRes.status, 200);
+  const phase1Res = await fetch(`${baseUrl}/assets/anki-phase1-safety.js`);
+  assert.equal(phase1Res.status, 200);
+  const phase5Res = await fetch(`${baseUrl}/assets/anki-phase5-ipad-a11y.js`);
+  assert.equal(phase5Res.status, 200);
+
+  // Phase 5: index.html viewport must not lock zoom
+  assert.doesNotMatch(homeBody, /maximum-scale|user-scalable\s*=\s*no/i);
 
   const spaRoute = await fetch(`${baseUrl}/decks/study`);
   assert.equal(spaRoute.status, 200);

@@ -506,6 +506,10 @@
       }
 
       if (res.updatedNotes.length > 0) {
+        if (typeof window.__ANKI_PRE_DESTRUCTIVE_SNAPSHOT__ === 'function') {
+          var guard = await window.__ANKI_PRE_DESTRUCTIVE_SNAPSHOT__('尋找與取代前自動快照', false);
+          if (guard && guard.cancelled) return;
+        }
         await db.notes.bulkPut(res.updatedNotes);
       }
       d.ov.remove();
@@ -736,6 +740,10 @@
 
     d.foot.querySelector('#cnt-cancel').onclick = function () { d.ov.remove(); };
     d.foot.querySelector('#cnt-ok').onclick = async function () {
+      if (typeof window.__ANKI_PRE_DESTRUCTIVE_SNAPSHOT__ === 'function') {
+        var guard = await window.__ANKI_PRE_DESTRUCTIVE_SNAPSHOT__('變更筆記類型前自動快照', false);
+        if (guard && guard.cancelled) return;
+      }
       var targetMid = Number(d.body.querySelector('#cnt-target-model').value);
       var mapping = Array.from(d.body.querySelectorAll('[data-cnt-map]')).map(function (sel) { return Number(sel.value); });
       var nowSec = Math.floor(Date.now() / 1000);
@@ -1036,6 +1044,10 @@
         var notes = getUniqueNotes(targets);
         if (!db || notes.length === 0) { toast('請先選取卡片'); return; }
         if (!window.confirm('確定要刪除已選取的 ' + notes.length + ' 則筆記及其所有卡片嗎？')) return;
+        if (typeof window.__ANKI_PRE_DESTRUCTIVE_SNAPSHOT__ === 'function') {
+          var guard = await window.__ANKI_PRE_DESTRUCTIVE_SNAPSHOT__('批次刪除筆記前自動快照', false);
+          if (guard && guard.cancelled) return;
+        }
         await db.transaction('rw', [db.notes, db.cards], async function () {
           for (var i = 0; i < notes.length; i++) {
             var relCards = await db.cards.where('nid').equals(notes[i].id).toArray();

@@ -2527,6 +2527,7 @@
 
   // =========================================================================
   // UI C: iPadOS APPLE PENCIL SCRATCHPAD (手寫塗鴉板, shortcut: W)
+  // Supports Retina DPR, Palm Rejection, Brush Width, and Save-as-Image Insert
   // =========================================================================
   function toggleScratchpad() {
     var existing = document.getElementById('anki-scratchpad-layer');
@@ -2534,85 +2535,391 @@
 
     var layer = document.createElement('div');
     layer.id = 'anki-scratchpad-layer';
+    layer.setAttribute('role', 'dialog');
+    layer.setAttribute('aria-label', 'Apple Pencil 手寫塗鴉板');
     layer.style.cssText = 'position:fixed;inset:0;z-index:9990;pointer-events:auto;touch-action:none;';
 
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var cssW = window.innerWidth;
+    var cssH = window.innerHeight;
     var canvas = document.createElement('canvas');
-    canvas.width = window.innerWidth;
-    canvas.height = window.innerHeight;
+    canvas.id = 'anki-scratchpad-canvas';
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
     canvas.style.cssText = 'width:100%;height:100%;display:block;background:rgba(0,0,0,0.03);cursor:crosshair;touch-action:none;';
     layer.appendChild(canvas);
 
     var ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
     var color = document.documentElement.classList.contains('dark') ? '#60a5fa' : '#1d4ed8';
-    var width = 3;
+    var width = 4;
+    var alpha = 1;
     var erasing = false;
+    var penOnly = false;
+    var palmReject = true;
+    var autoLockedPen = false;
     var drawing = false;
+    var activePointerId = null;
     var strokes = [];
     var curStroke = null;
 
+    function acceptPointer(e) {
+      if (window.__ANKI_PHASE5__ && typeof window.__ANKI_PHASE5__.shouldAcceptScratchpadPointer === 'function') {
+        return window.__ANKI_PHASE5__.shouldAcceptScratchpadPointer(
+          { pointerType: e.pointerType, width: e.width, height: e.height },
+          { penOnly: penOnly, palmReject: palmReject }
+        );
+      }
+      if (e.pointerType === 'touch' && penOnly) return false;
+      if (e.pointerType === 'touch' && palmReject && ((e.width || 0) > 34 || (e.height || 0) > 34)) return false;
+      return true;
+    }
+
     function redraw() {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssW, cssH);
       strokes.forEach(function (st) {
         if (!st.pts.length) return;
         ctx.save();
         ctx.globalCompositeOperation = st.erase ? 'destination-out' : 'source-over';
+        ctx.globalAlpha = st.erase ? 1 : (st.alpha != null ? st.alpha : 1);
         ctx.strokeStyle = st.color;
+        ctx.fillStyle = st.color;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
-        ctx.beginPath();
-        ctx.moveTo(st.pts[0].x, st.pts[0].y);
-        for (var i = 1; i < st.pts.length; i++) {
-          ctx.lineWidth = st.erase ? 18 : Math.max(1.5, st.width * (st.pts[i].p || 0.7) * 1.4);
-          ctx.lineTo(st.pts[i].x, st.pts[i].y);
+        if (st.pts.length === 1) {
+          var r = st.erase ? Math.max(10, st.width * 2) : Math.max(1.5, st.width * 0.6);
+          ctx.beginPath();
+          ctx.arc(st.pts[0].x, st.pts[0].y, r, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(st.pts[0].x, st.pts[0].y);
+          for (var i = 1; i < st.pts.length; i++) {
+            var pressure = st.pts[i].p > 0 ? st.pts[i].p : 0.7;
+            ctx.lineWidth = st.erase ? Math.max(18, st.width * 3) : Math.max(1.2, st.width * (0.65 + pressure * 0.7));
+            ctx.lineTo(st.pts[i].x, st.pts[i].y);
+          }
+          ctx.stroke();
         }
-        ctx.stroke();
         ctx.restore();
+      });
+      ctx.restore();
+    }
+
+    function exportTrimmedSketchBlob() {
+      return new Promise(function (resolve, reject) {
+        if (!strokes.length) {
+          reject(new Error('畫布目前是空的，請先繪製內容再儲存'));
+          return;
+        }
+        var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        strokes.forEach(function (st) {
+          if (st.erase) return;
+          var pad = Math.max(8, st.width * 1.5);
+          st.pts.forEach(function (pt) {
+            if (pt.x - pad < minX) minX = pt.x - pad;
+            if (pt.y - pad < minY) minY = pt.y - pad;
+            if (pt.x + pad > maxX) maxX = pt.x + pad;
+            if (pt.y + pad > maxY) maxY = pt.y + pad;
+          });
+        });
+        if (!isFinite(minX) || maxX <= minX || maxY <= minY) {
+          reject(new Error('沒有可儲存的筆跡'));
+          return;
+        }
+        minX = Math.max(0, Math.floor(minX - 12));
+        minY = Math.max(0, Math.floor(minY - 12));
+        maxX = Math.min(cssW, Math.ceil(maxX + 12));
+        maxY = Math.min(cssH, Math.ceil(maxY + 12));
+        var cropW = Math.max(32, maxX - minX);
+        var cropH = Math.max(32, maxY - minY);
+
+        var out = document.createElement('canvas');
+        var scale = Math.min(2, dpr);
+        out.width = Math.round(cropW * scale);
+        out.height = Math.round(cropH * scale);
+        var octx = out.getContext('2d');
+        octx.fillStyle = document.documentElement.classList.contains('dark') ? '#1c1c1e' : '#ffffff';
+        octx.fillRect(0, 0, out.width, out.height);
+        octx.drawImage(
+          canvas,
+          Math.round(minX * dpr),
+          Math.round(minY * dpr),
+          Math.round(cropW * dpr),
+          Math.round(cropH * dpr),
+          0,
+          0,
+          out.width,
+          out.height
+        );
+        out.toBlob(function (blob) {
+          if (!blob) reject(new Error('無法產生手寫圖片'));
+          else resolve(blob);
+        }, 'image/png');
       });
     }
 
+    function insertImgTagIntoField(el, imgTag) {
+      if (!el || !document.body.contains(el)) return false;
+      if (el.isContentEditable) {
+        el.focus();
+        var html = el.innerHTML || '';
+        el.innerHTML = html + (html ? '<br>' : '') + imgTag;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      }
+      if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+        var cur = el.value || '';
+        var pos = typeof el.selectionStart === 'number' ? el.selectionStart : cur.length;
+        var nextVal = cur.slice(0, pos) + (cur && pos > 0 ? '\n' : '') + imgTag + cur.slice(pos);
+        var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        var setter = Object.getOwnPropertyDescriptor(proto, 'value') && Object.getOwnPropertyDescriptor(proto, 'value').set;
+        if (setter) setter.call(el, nextVal);
+        else el.value = nextVal;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      }
+      return false;
+    }
+
+    async function saveSketchAndInsert() {
+      try {
+        var blob = await exportTrimmedSketchBlob();
+        var fileName = 'sketch_' + Date.now() + '.png';
+        var imgTag = '<img src="' + fileName + '" alt="手寫筆記" style="max-width:100%;border-radius:6px;">';
+        var db = window.__ANKI_DB__;
+        if (db && db.media) {
+          await db.media.put({
+            name: fileName,
+            mimeType: 'image/png',
+            blob: blob,
+            updatedAt: Date.now()
+          });
+        }
+
+        // Priority 1: Insert into active / last-focused card editor field
+        var candidate = window.__ANKI_LAST_EDIT_FIELD__;
+        if (!candidate || !document.body.contains(candidate) || candidate.offsetParent === null) {
+          var editors = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).filter(function (el) {
+            return !el.closest('#anki-scratchpad-layer') && el.offsetParent !== null;
+          });
+          candidate = editors.length ? editors[editors.length - 1] : null;
+        }
+        if (candidate && insertImgTagIntoField(candidate, imgTag)) {
+          toast('✅ 已將手寫圖片 ' + fileName + ' 插入編輯欄位！');
+          layer.remove();
+          return;
+        }
+
+        // Priority 2: Append to current reviewing card's back/last field
+        var ctxRev = window.__ANKI_REVIEW_CTX__;
+        if (db && db.notes && ctxRev && ctxRev.card && ctxRev.card.nid) {
+          var note = await db.notes.get(ctxRev.card.nid);
+          if (note && Array.isArray(note.flds) && note.flds.length > 0) {
+            var targetIdx = note.flds.length > 1 ? note.flds.length - 1 : 0;
+            var prev = String(note.flds[targetIdx] || '');
+            note.flds[targetIdx] = prev + (prev ? '<div style="margin-top:8px;">' : '<div>') + imgTag + '</div>';
+            note.mod = Math.floor(Date.now() / 1000);
+            await db.notes.put(note);
+            if (typeof ctxRev.reloadCard === 'function') ctxRev.reloadCard();
+            toast('✅ 已存成圖片並插入目前卡片欄位（' + fileName + '）！');
+            layer.remove();
+            return;
+          }
+        }
+
+        // Priority 3: Fallback save/download image
+        if (typeof window.__ANKI_SAVE_OR_SHARE_BLOB__ === 'function') {
+          window.__ANKI_SAVE_OR_SHARE_BLOB__(blob, fileName);
+        } else {
+          var u = URL.createObjectURL(blob);
+          var a = document.createElement('a');
+          a.href = u;
+          a.download = fileName;
+          a.click();
+          setTimeout(function () { URL.revokeObjectURL(u); }, 5000);
+        }
+        toast('✅ 已儲存手寫圖片 ' + fileName);
+      } catch (err) {
+        toast('⚠️ ' + (err && err.message ? err.message : err));
+      }
+    }
+
     canvas.addEventListener('pointerdown', function (e) {
+      if (e.pointerType === 'pen' && palmReject && !penOnly && !autoLockedPen) {
+        penOnly = true;
+        autoLockedPen = true;
+        syncPalmToggleUi();
+        toast('✏️ 偵測到 Apple Pencil，已自動啟用防手掌誤觸（僅筆跡）');
+      }
+      if (!acceptPointer(e)) return;
+      e.preventDefault();
       drawing = true;
-      canvas.setPointerCapture(e.pointerId);
-      curStroke = { color: color, width: width, erase: erasing, pts: [{ x: e.clientX, y: e.clientY, p: e.pressure || 0.7 }] };
+      activePointerId = e.pointerId;
+      try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+      curStroke = {
+        color: color,
+        width: width,
+        alpha: alpha,
+        erase: erasing,
+        pts: [{ x: e.clientX, y: e.clientY, p: e.pressure || 0.7 }]
+      };
       strokes.push(curStroke);
+      redraw();
     });
     canvas.addEventListener('pointermove', function (e) {
-      if (!drawing || !curStroke) return;
+      if (!drawing || !curStroke || (activePointerId != null && e.pointerId !== activePointerId)) return;
+      if (!acceptPointer(e)) return;
+      e.preventDefault();
       curStroke.pts.push({ x: e.clientX, y: e.clientY, p: e.pressure || 0.7 });
       redraw();
     });
-    canvas.addEventListener('pointerup', function () { drawing = false; curStroke = null; });
+    function endStroke(e) {
+      if (activePointerId != null && e && e.pointerId !== activePointerId) return;
+      drawing = false;
+      activePointerId = null;
+      curStroke = null;
+    }
+    canvas.addEventListener('pointerup', endStroke);
+    canvas.addEventListener('pointercancel', endStroke);
 
     var bar = document.createElement('div');
-    bar.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:9991;display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:999px;background:rgba(28,28,32,0.92);color:#fff;border:1px solid rgba(255,255,255,0.16);box-shadow:0 8px 24px rgba(0,0,0,0.35);font-size:12px;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;';
-    var colors = ['#60a5fa', '#f87171', '#34d399', '#fbbf24', '#ffffff', '#111827'];
+    bar.id = 'anki-scratchpad-toolbar';
+    bar.style.cssText = 'position:fixed;top:max(10px, env(safe-area-inset-top, 10px));left:50%;transform:translateX(-50%);z-index:9991;display:flex;align-items:center;flex-wrap:wrap;justify-content:center;gap:6px;max-width:calc(100vw - 20px);padding:7px 11px;border-radius:12px;background:rgba(28,28,32,0.94);color:#fff;border:1px solid rgba(255,255,255,0.16);box-shadow:0 8px 24px rgba(0,0,0,0.4);font-size:12px;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;touch-action:manipulation;';
+    var colors = [
+      { hex: '#60a5fa', name: '藍色畫筆' },
+      { hex: '#f87171', name: '紅色畫筆' },
+      { hex: '#34d399', name: '綠色畫筆' },
+      { hex: '#fbbf24', name: '黃色畫筆' },
+      { hex: '#ffffff', name: '白色畫筆' },
+      { hex: '#111827', name: '黑色畫筆' }
+    ];
     bar.innerHTML =
-      '<span style="font-weight:600;margin-right:4px;">✏️ 塗鴉板</span>' +
-      colors.map(function (cl) { return '<button type="button" data-sp-col="' + cl + '" style="width:18px;height:18px;border-radius:50%;background:' + cl + ';border:1.5px solid rgba(255,255,255,0.5);cursor:pointer;"></button>'; }).join('') +
-      '<button type="button" id="sp-erase" style="padding:3px 8px;border-radius:5px;border:1px solid rgba(255,255,255,0.25);background:transparent;color:#fff;cursor:pointer;">橡皮擦</button>' +
-      '<button type="button" id="sp-undo" style="padding:3px 8px;border-radius:5px;border:1px solid rgba(255,255,255,0.25);background:transparent;color:#fff;cursor:pointer;">復原</button>' +
-      '<button type="button" id="sp-clear" style="padding:3px 8px;border-radius:5px;border:1px solid rgba(255,255,255,0.25);background:transparent;color:#fff;cursor:pointer;">清除</button>' +
-      '<button type="button" id="sp-close" style="padding:3px 10px;border-radius:5px;border:none;background:#2f65d6;color:#fff;font-weight:600;cursor:pointer;">完成</button>';
+      '<span style="font-weight:600;margin-right:2px;">✏️ 塗鴉板</span>' +
+      colors.map(function (cl) {
+        return '<button type="button" data-sp-col="' + cl.hex + '" aria-label="' + cl.name + '" title="' + cl.name + '" style="width:22px;height:22px;border-radius:50%;background:' + cl.hex + ';border:1.5px solid rgba(255,255,255,0.55);cursor:pointer;"></button>';
+      }).join('') +
+      '<span style="display:inline-flex;align-items:center;gap:4px;padding:0 4px;border-left:1px solid rgba(255,255,255,0.2);border-right:1px solid rgba(255,255,255,0.2);">' +
+        '<button type="button" data-sp-w="2" aria-label="細筆 2px" style="padding:3px 6px;border-radius:4px;border:1px solid rgba(255,255,255,0.25);background:transparent;color:#fff;cursor:pointer;">細</button>' +
+        '<button type="button" data-sp-w="4" aria-label="中筆 4px" style="padding:3px 6px;border-radius:4px;border:1px solid #60a5fa;background:rgba(96,165,250,0.22);color:#fff;cursor:pointer;">中</button>' +
+        '<button type="button" data-sp-w="8" aria-label="粗筆 8px" style="padding:3px 6px;border-radius:4px;border:1px solid rgba(255,255,255,0.25);background:transparent;color:#fff;cursor:pointer;">粗</button>' +
+        '<button type="button" id="sp-highlighter" aria-label="螢光筆模式" style="padding:3px 6px;border-radius:4px;border:1px solid rgba(255,255,255,0.25);background:transparent;color:#fde047;cursor:pointer;">螢光</button>' +
+        '<input type="range" id="sp-width-range" aria-label="筆刷粗細" min="1" max="20" value="4" style="width:62px;accent-color:#60a5fa;cursor:pointer;" />' +
+        '<span id="sp-width-val" style="min-width:28px;font-variant-numeric:tabular-nums;">4px</span>' +
+      '</span>' +
+      '<button type="button" id="sp-palm-toggle" aria-label="切換防手掌誤觸模式" style="padding:4px 8px;border-radius:5px;border:1px solid #34d399;background:rgba(52,211,153,0.16);color:#a7f3d0;cursor:pointer;">✋ 防誤觸: 筆+手</button>' +
+      '<button type="button" id="sp-erase" aria-label="切換橡皮擦" style="padding:4px 8px;border-radius:5px;border:1px solid rgba(255,255,255,0.25);background:transparent;color:#fff;cursor:pointer;">橡皮擦</button>' +
+      '<button type="button" id="sp-undo" aria-label="復原上一筆" style="padding:4px 8px;border-radius:5px;border:1px solid rgba(255,255,255,0.25);background:transparent;color:#fff;cursor:pointer;">復原</button>' +
+      '<button type="button" id="sp-clear" aria-label="清除全部筆跡" style="padding:4px 8px;border-radius:5px;border:1px solid rgba(255,255,255,0.25);background:transparent;color:#fff;cursor:pointer;">清除</button>' +
+      '<button type="button" id="sp-save-insert" aria-label="存成圖片並插入欄位" style="padding:4px 10px;border-radius:5px;border:none;background:#059669;color:#fff;font-weight:600;cursor:pointer;">💾 存圖插入欄位</button>' +
+      '<button type="button" id="sp-close" aria-label="關閉塗鴉板" style="padding:4px 10px;border-radius:5px;border:none;background:#2f65d6;color:#fff;font-weight:600;cursor:pointer;">完成</button>';
+
+    var widthRange = bar.querySelector('#sp-width-range');
+    var widthVal = bar.querySelector('#sp-width-val');
+    var palmBtn = bar.querySelector('#sp-palm-toggle');
+    var hlBtn = bar.querySelector('#sp-highlighter');
+
+    function syncWidthUi() {
+      if (widthRange) widthRange.value = String(width);
+      if (widthVal) widthVal.textContent = width + 'px';
+      bar.querySelectorAll('[data-sp-w]').forEach(function (b) {
+        var active = !erasing && alpha === 1 && Number(b.getAttribute('data-sp-w')) === width;
+        b.style.borderColor = active ? '#60a5fa' : 'rgba(255,255,255,0.25)';
+        b.style.background = active ? 'rgba(96,165,250,0.22)' : 'transparent';
+      });
+      if (hlBtn) {
+        hlBtn.style.borderColor = (!erasing && alpha < 1) ? '#fde047' : 'rgba(255,255,255,0.25)';
+        hlBtn.style.background = (!erasing && alpha < 1) ? 'rgba(253,224,71,0.22)' : 'transparent';
+      }
+    }
+
+    function syncPalmToggleUi() {
+      if (!palmBtn) return;
+      if (penOnly) {
+        palmBtn.textContent = '✏️ 僅 Apple Pencil';
+        palmBtn.style.borderColor = '#60a5fa';
+        palmBtn.style.background = 'rgba(96,165,250,0.24)';
+        palmBtn.style.color = '#dbeafe';
+      } else {
+        palmBtn.textContent = '✋ 防誤觸: 筆+手';
+        palmBtn.style.borderColor = '#34d399';
+        palmBtn.style.background = 'rgba(52,211,153,0.16)';
+        palmBtn.style.color = '#a7f3d0';
+      }
+    }
 
     bar.querySelectorAll('[data-sp-col]').forEach(function (b) {
-      b.onclick = function () { color = b.getAttribute('data-sp-col'); erasing = false; };
+      b.onclick = function () {
+        color = b.getAttribute('data-sp-col');
+        erasing = false;
+        syncWidthUi();
+      };
     });
-    bar.querySelector('#sp-erase').onclick = function () { erasing = !erasing; toast(erasing ? '已切換為橡皮擦' : '已切換為畫筆'); };
+    bar.querySelectorAll('[data-sp-w]').forEach(function (b) {
+      b.onclick = function () {
+        width = Number(b.getAttribute('data-sp-w')) || 4;
+        alpha = 1;
+        erasing = false;
+        syncWidthUi();
+      };
+    });
+    if (hlBtn) {
+      hlBtn.onclick = function () {
+        width = 14;
+        alpha = 0.35;
+        erasing = false;
+        syncWidthUi();
+      };
+    }
+    if (widthRange) {
+      widthRange.oninput = function () {
+        width = Math.max(1, Math.min(20, Number(widthRange.value) || 4));
+        erasing = false;
+        syncWidthUi();
+      };
+    }
+    if (palmBtn) {
+      palmBtn.onclick = function () {
+        penOnly = !penOnly;
+        syncPalmToggleUi();
+        toast(penOnly ? '已切換：僅接受 Apple Pencil 筆跡（完全忽略手掌／手指）' : '已切換：允許手指與觸控筆（仍自動忽略大面積手掌誤觸）');
+      };
+    }
+    bar.querySelector('#sp-erase').onclick = function () {
+      erasing = !erasing;
+      toast(erasing ? '已切換為橡皮擦' : '已切換為畫筆');
+      syncWidthUi();
+    };
     bar.querySelector('#sp-undo').onclick = function () { strokes.pop(); redraw(); };
     bar.querySelector('#sp-clear').onclick = function () { strokes = []; redraw(); };
+    bar.querySelector('#sp-save-insert').onclick = saveSketchAndInsert;
     bar.querySelector('#sp-close').onclick = function () { layer.remove(); };
 
     layer.appendChild(bar);
     document.body.appendChild(layer);
+    syncWidthUi();
+    syncPalmToggleUi();
   }
 
   // =========================================================================
-  // UI D: iPadOS GESTURES (SWIPES / 9-ZONE TAPS) & BLUETOOTH GAMEPAD SUPPORT
+  // UI D: iPadOS GESTURES (REAL 3-DIRECTION SWIPES — DEFAULT OFF) & GAMEPAD
   // =========================================================================
   var INPUT_CFG_KEY = 'anki_ipad_input_cfg_v1';
   function loadInputCfg() {
-    var def = { swipesEnabled: true, tapZonesEnabled: false, gamepadEnabled: true };
-    try { return Object.assign(def, JSON.parse(localStorage.getItem(INPUT_CFG_KEY) || '{}') || {}); } catch (e) { return def; }
+    var def = { swipesEnabled: false, tapZonesEnabled: false, gamepadEnabled: true, swipesUserSet: false };
+    try {
+      var parsed = JSON.parse(localStorage.getItem(INPUT_CFG_KEY) || '{}') || {};
+      var merged = Object.assign({}, def, parsed);
+      // Phase 5: swipes default OFF unless user explicitly enabled them in v23 settings
+      if (!parsed.swipesUserSet) merged.swipesEnabled = false;
+      return merged;
+    } catch (e) {
+      return def;
+    }
   }
   function saveInputCfg(cfg) {
     try { localStorage.setItem(INPUT_CFG_KEY, JSON.stringify(cfg)); } catch (e) {}
@@ -2620,15 +2927,15 @@
 
   function openInputControlsModal() {
     var cfg = loadInputCfg();
-    var m = makeModal('anki-input-cfg-dlg', 'iPad 手勢、點擊區與藍牙手把設定', 500);
+    var m = makeModal('anki-input-cfg-dlg', 'iPad 手勢、點擊區與藍牙手把設定', 520);
     var c = m.c;
     var pads = (navigator.getGamepads ? Array.from(navigator.getGamepads()).filter(Boolean) : []);
 
     m.body.innerHTML =
       '<div style="display:flex;flex-direction:column;gap:12px;font-size:13px;">' +
-        '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="ic-swipes" ' + (cfg.swipesEnabled ? 'checked' : '') + ' style="accent-color:' + c.accent + ';" /><span>啟用複習頁四向滑動手勢（左滑：更多選單、右滑：返回／復原、下滑：開啟手寫塗鴉板）</span></label>' +
-        '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="ic-taps" ' + (cfg.tapZonesEnabled ? 'checked' : '') + ' style="accent-color:' + c.accent + ';" /><span>啟用解答畫面左右點擊區（點最左側 = 重來、點最右側 = 良好，中間忽略）</span></label>' +
-        '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="ic-pad" ' + (cfg.gamepadEnabled ? 'checked' : '') + ' style="accent-color:' + c.accent + ';" /><span>啟用藍牙遊戲手把控制 (8BitDo / Xbox / DualSense：A=顯示答案/良好、B=重來、X=困難、Y=簡單、L1=語音)</span></label>' +
+        '<label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;"><input type="checkbox" id="ic-swipes" ' + (cfg.swipesEnabled ? 'checked' : '') + ' style="margin-top:3px;accent-color:' + c.accent + ';" /><span>啟用複習頁滑動手勢（預設關閉；左滑：更多選單、右滑：復原上一步、卡片頂端下滑：開啟手寫塗鴉板；已避開左側邊緣以防與 iPad 返回手勢衝突）</span></label>' +
+        '<label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;"><input type="checkbox" id="ic-taps" ' + (cfg.tapZonesEnabled ? 'checked' : '') + ' style="margin-top:3px;accent-color:' + c.accent + ';" /><span>啟用解答畫面左右點擊區（點最左側 = 重來、點最右側 = 良好，中間忽略）</span></label>' +
+        '<label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;"><input type="checkbox" id="ic-pad" ' + (cfg.gamepadEnabled ? 'checked' : '') + ' style="margin-top:3px;accent-color:' + c.accent + ';" /><span>啟用藍牙遊戲手把控制 (8BitDo / Xbox / DualSense：A=顯示答案/良好、B=重來、X=困難、Y=簡單、L1=語音)</span></label>' +
         '<div style="padding:10px 12px;border-radius:6px;background:' + c.bgPanel + ';border:1px solid ' + c.border + ';font-size:12px;color:' + c.muted + ';">' +
           '目前偵測到的手把：<strong>' + (pads.length ? esc(pads.map(function (p) { return p.id; }).join(', ')) : '尚未連線（請按手把任意鍵喚醒）') + '</strong>' +
         '</div>' +
@@ -2642,6 +2949,7 @@
     m.foot.querySelector('#ic-save').onclick = function () {
       saveInputCfg({
         swipesEnabled: m.body.querySelector('#ic-swipes').checked,
+        swipesUserSet: true,
         tapZonesEnabled: m.body.querySelector('#ic-taps').checked,
         gamepadEnabled: m.body.querySelector('#ic-pad').checked
       });
@@ -2650,31 +2958,50 @@
     };
   }
 
-  // Touch Swipes in Reviewer
+  // Real 3-Direction Touch Swipes in Reviewer (opt-in, default OFF)
   var touchStart = null;
   document.addEventListener('touchstart', function (e) {
     if (!window.__ANKI_REVIEW_CTX__ || !window.__ANKI_REVIEW_CTX__.card) return;
+    if (document.getElementById('anki-scratchpad-layer')) return;
     if (e.touches.length !== 1) return;
-    touchStart = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
+    var scrollEl = document.querySelector('.anki-native-scroll-wrap');
+    touchStart = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+      t: Date.now(),
+      scrollTop: scrollEl ? scrollEl.scrollTop : 0
+    };
   }, { passive: true });
 
   document.addEventListener('touchend', function (e) {
     if (!touchStart || !window.__ANKI_REVIEW_CTX__ || !window.__ANKI_REVIEW_CTX__.card) return;
+    if (document.getElementById('anki-scratchpad-layer')) { touchStart = null; return; }
     var cfg = loadInputCfg();
     var end = e.changedTouches[0];
     var dx = end.clientX - touchStart.x;
     var dy = end.clientY - touchStart.y;
     var dt = Date.now() - touchStart.t;
+    var startX = touchStart.x;
+    var scrollTop = touchStart.scrollTop;
     touchStart = null;
 
-    if (cfg.swipesEnabled && dt < 450) {
-      if (Math.abs(dx) > 80 && Math.abs(dy) < 50) {
-        if (dx < 0 && window.__ANKI_OPEN_MORE_MENU__) {
-          var ctx = window.__ANKI_REVIEW_CTX__;
-          window.__ANKI_OPEN_MORE_MENU__(ctx.card, ctx.deck, ctx.skipCard, ctx.reloadCard, null);
-        }
+    var swipeAction = (window.__ANKI_PHASE5__ && typeof window.__ANKI_PHASE5__.classifyReviewSwipe === 'function')
+      ? window.__ANKI_PHASE5__.classifyReviewSwipe({ swipesEnabled: cfg.swipesEnabled, dx: dx, dy: dy, dt: dt, startX: startX, scrollTop: scrollTop })
+      : null;
+
+    if (swipeAction === 'more' && window.__ANKI_OPEN_MORE_MENU__) {
+      var ctx = window.__ANKI_REVIEW_CTX__;
+      window.__ANKI_OPEN_MORE_MENU__(ctx.card, ctx.deck, ctx.skipCard, ctx.reloadCard, null);
+    } else if (swipeAction === 'undo') {
+      if (typeof window.__ANKI_UNDO__ === 'function') {
+        window.__ANKI_UNDO__();
+      } else {
+        toast('目前無可復原的操作');
       }
+    } else if (swipeAction === 'scratchpad') {
+      toggleScratchpad();
     }
+
     if (cfg.tapZonesEnabled && dt < 280 && Math.abs(dx) < 12 && Math.abs(dy) < 12 && window.__ANKI_REVIEW_CTX__.isAnswer) {
       var ratio = end.clientX / window.innerWidth;
       if (ratio < 0.18) {

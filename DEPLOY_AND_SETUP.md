@@ -1,4 +1,4 @@
-# Anki for iPad Web (非官方 PWA v21) — 部署、iPad 安裝與同步設定指南
+# Anki for iPad Web (非官方 PWA v23) — 部署、iPad 安裝與同步設定指南
 
 > **重要聲明**：本專案為非官方 Anki 相容 PWA 複刻版，與 Anki / AnkiMobile / AnkiWeb 無隸屬關係。瀏覽器本機儲存（IndexedDB / localStorage）非永久保證，請務必定期備份或啟用 Google Drive 個人同步。
 
@@ -16,7 +16,7 @@ Service Worker 與 iPad「加入主畫面」皆要求網站透過 **HTTPS** 提�
 ## 2. iPad / iPhone 安裝至主畫面
 
 1. 使用 **Safari** 開啟已部署的 HTTPS 網址。
-2. 等待首次載入完成（Service Worker `anki-ipad-v21` 會自動將核心程式、完整 20 個 KaTeX 數學字型與 SQLite WASM 預快取至本機）。
+2. 等待首次載入完成（Service Worker `anki-ipad-v23` 會自動將核心程式、完整 20 個 KaTeX 數學字型與 SQLite WASM 預快取至本機）。
 3. 點擊 Safari 工具列的 **分享按鈕** → 捲動並點選 **「加入主畫面」**。
 4. 從主畫面啟動後即為全螢幕 `standalone` 模式，開啟飛航模式亦可正常複習與使用 FSRS-6 排程。
 
@@ -42,3 +42,27 @@ Service Worker 與 iPad「加入主畫面」皆要求網站透過 **HTTPS** 提�
 - **資料保存**：本 App 會在啟動時申請 `navigator.storage.persist()` 並於介面提供定期備份提醒與資料清空偵測；但若手動清除 Safari 網站資料或系統空間極度不足，本機資料仍可能被回收。請定期使用「備份防護 → 立即下載完整備份 (.json)」或 Google Drive 同步。
 - **FSRS-6 優化器**：內建座標下降優化器（含 L2 正則化）供輕量本機訓練；若累積大量複習紀錄，建議於優化器內匯出 `revlog.csv` 交由官方 Python `fsrs-optimizer` 計算後，再將 21 項權重貼回套用。
 - **附加元件**：瀏覽器環境無法執行桌面版 Python `.ankiaddon` 外掛；「附加元件」對話框提供內建 JS 模組開關（DOMPurify 安全消毒、KaTeX 數學渲染、FSRS 優化器、圖片遮擋編輯器、麥克風錄音等）。
+
+---
+
+## 6. 自動化測試與 Playwright E2E 驗證
+
+本專案包含 Node 單元測試與真實瀏覽器（Chromium）端對端 round-trip 測試：
+
+```bash
+# 1. 安裝相依套件（含 devDependencies 內的 playwright / sql.js / jszip）
+npm install
+
+# 若於全新本機環境首次執行 E2E，請先下載 Chromium 核心：
+npx playwright install chromium
+
+# 2. 更新 Service Worker 預快取清單（動到 assets/ 或 sw.js 後務必執行）
+npm run precache
+
+# 3. 執行伺服器與模組單元測試（node:test）
+npm test
+
+# 4. 執行真實 Chromium E2E 測試（含 .apkg 含空白圖片檔名 round-trip、條件牌組還原、選取筆記匯出、非 ZIP 防呆、自動快照與 Phase 5 iPad 觸控／塗鴉板驗證）
+npm run test:e2e
+```
+

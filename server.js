@@ -7,6 +7,7 @@ const __dirname = path.dirname(__filename);
 
 const PUBLIC_ROOT_FILES = new Map([
   ['/index.html', { file: 'index.html', type: 'text/html; charset=utf-8', cache: 'no-cache' }],
+  ['/404.html', { file: '404.html', type: 'text/html; charset=utf-8', cache: 'no-cache' }],
   ['/manifest.json', { file: 'manifest.json', type: 'application/manifest+json; charset=utf-8', cache: 'no-cache' }],
   ['/sw.js', { file: 'sw.js', type: 'application/javascript; charset=utf-8', cache: 'no-cache' }],
   ['/favicon.svg', { file: 'favicon.svg', type: 'image/svg+xml', cache: 'public, max-age=3600' }],
