@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
-import { collectPrecacheAssets } from '../scripts/generate-sw-precache.mjs';
+import { collectPrecacheAssets, computePrecacheAssetHashes, computeManifestHash } from '../scripts/generate-sw-precache.mjs';
 
 const require = createRequire(import.meta.url);
 const katex = require('katex');
@@ -52,6 +52,8 @@ const undoManager = loadBrowserModule('../assets/anki-undo-manager.js');
 const exportTools = loadBrowserModule('../assets/anki-export-tools.js');
 const phase1 = loadBrowserModule('../assets/anki-phase1-safety.js');
 const phase5 = loadBrowserModule('../assets/anki-phase5-ipad-a11y.js');
+const editorV33 = loadBrowserModule('../assets/anki-editor-v33.js');
+const buildMeta = loadBrowserModule('../assets/anki-build-meta.js');
 
 test('HTML sanitizer strips XSS scripts, event handlers, and javascript: URIs while preserving Anki markup', () => {
   const dirty =
@@ -1401,12 +1403,14 @@ test('v21 P1.7 Google Drive resolveConflictItemAndBase updates 3-way base so rou
   assert.equal(r2._meta.conflicts.length, 0);
 });
 
-test('Phase 1.4 & Rule 2/3 Service Worker precache list matches disk 1:1, uses cache: reload, uses anki-ipad-v23, and enforces atomic update', () => {
+test('Phase 1.4 & Q2 Service Worker precache list and SHA-256 content hashes match disk 1:1, atomic install validates response.ok, uses anki-ipad-v24', () => {
   const swCode = fs.readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
-  assert.match(swCode, /CACHE_NAME\s*=\s*['"]anki-ipad-v23['"]/);
-  assert.match(swCode, /APP_VERSION\s*=\s*['"]23\.0['"]/);
+  assert.match(swCode, /CACHE_NAME\s*=\s*['"]anki-ipad-v24['"]/);
+  assert.match(swCode, /APP_VERSION\s*=\s*['"]24\.0['"]/);
+  assert.equal(buildMeta.swCacheName, 'anki-ipad-v24', 'anki-build-meta.js swCacheName must match sw.js CACHE_NAME — run npm run precache');
   assert.ok(swCode.includes('./assets/anki-phase1-safety.js'), 'sw.js must precache anki-phase1-safety.js');
   assert.ok(swCode.includes('./assets/anki-phase5-ipad-a11y.js'), 'sw.js must precache anki-phase5-ipad-a11y.js');
+  assert.ok(swCode.includes('./assets/anki-editor-v33.js'), 'sw.js must precache anki-editor-v33.js');
   assert.ok(swCode.includes('./assets/anki-build-meta.js'), 'sw.js must precache anki-build-meta.js');
 
   // Rule 3: Exact 1:1 sync check between sw.js PRECACHE_ASSETS and files on disk (catches forgetting npm run precache)
@@ -1414,14 +1418,45 @@ test('Phase 1.4 & Rule 2/3 Service Worker precache list matches disk 1:1, uses c
   assert.ok(precacheMatch, 'sw.js must declare PRECACHE_ASSETS array');
   const swList = Array.from(precacheMatch[1].matchAll(/'([^']+)'/g)).map((m) => m[1]);
   const diskList = collectPrecacheAssets();
-  assert.deepEqual(swList, diskList, 'sw.js PRECACHE_ASSETS is out of sync with disk — run npm run precache');
+  assert.deepEqual(
+    swList,
+    diskList,
+    'sw.js PRECACHE_ASSETS 與磁碟檔案清單不一致 — 請執行 npm run precache 並確認是否需要 bump CACHE_NAME'
+  );
 
-  // Ensure install handler does NOT silently call self.skipWaiting() AND uses cache: 'reload'
+  // Q2: Per-file SHA-256 content hash check (excluding anki-build-meta.js itself)
+  assert.ok(buildMeta.assetHashes && typeof buildMeta.assetHashes === 'object', 'anki-build-meta.js must record assetHashes — run npm run precache');
+  assert.equal(buildMeta.assetHashes['./assets/anki-build-meta.js'], undefined, 'assetHashes must NOT include anki-build-meta.js itself');
+  const diskHashes = computePrecacheAssetHashes(undefined, diskList);
+  const recordedKeys = Object.keys(buildMeta.assetHashes).sort();
+  const diskKeys = Object.keys(diskHashes).sort();
+  assert.deepEqual(
+    recordedKeys,
+    diskKeys,
+    'anki-build-meta.js 的 assetHashes 檔案清單過期 — 請重新執行 npm run precache 並 bump CACHE_NAME'
+  );
+  for (const rel of diskKeys) {
+    assert.equal(
+      buildMeta.assetHashes[rel],
+      diskHashes[rel],
+      `預快取檔案 ${rel} 的磁碟內容已變更，但尚未重跑 npm run precache（修改預快取檔案後請執行 npm run precache 並 bump scripts/generate-sw-precache.mjs 的 CACHE_NAME）`
+    );
+  }
+  const expectedManifestHash = computeManifestHash(diskHashes);
+  assert.equal(buildMeta.manifestHash, expectedManifestHash, 'manifestHash 不一致 — 請執行 npm run precache');
+  assert.ok(
+    swCode.includes(`ASSET_MANIFEST_HASH = '${expectedManifestHash}'`),
+    'sw.js ASSET_MANIFEST_HASH 與磁碟雜湊不一致 — 請執行 npm run precache 並確認已 bump CACHE_NAME'
+  );
+
+  // Ensure install handler does NOT silently call self.skipWaiting(), checks response.ok, uses cache: 'reload', and cleans partial cache on failure
   const installMatch = swCode.match(/addEventListener\(\s*['"]install['"][\s\S]*?\n\}\);/);
   assert.ok(installMatch, 'sw.js must register install listener');
   const installNoComments = installMatch[0].replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
   assert.doesNotMatch(installNoComments, /skipWaiting\s*\(/, 'install handler must not silently call skipWaiting()');
   assert.match(installNoComments, /cache:\s*['"]reload['"]/, 'install handler must use new Request(url, { cache: "reload" })');
+  assert.match(installNoComments, /!response\s*\|\|\s*!response\.ok/, 'install handler must verify response.ok for every asset');
+  assert.match(installNoComments, /caches\.delete\(CACHE_NAME\)/, 'install handler must delete partial cache if install fails');
 
   // Ensure message listener handles SKIP_WAITING and GET_VERSION
   assert.match(swCode, /SKIP_WAITING/);
@@ -1636,6 +1671,214 @@ test('Phase 5 Apple Pencil palm rejection, real 3-direction review swipe classif
   assert.match(css, /touch-action:\s*manipulation/);
   assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
 });
+
+test('Q1 APKG due converter aligns queue 2, queue 3 (interday learn), and suspended review cards, and P1 bundle anchors include lost-deck recovery', () => {
+  const colCrt = 1700000000;
+  assert.equal(profileStore.computeDueFromApkgImport({ type: 2, queue: 2, due: 115 }, colCrt), colCrt + 115 * 86400);
+  assert.equal(profileStore.computeDueFromApkgImport({ type: 3, queue: 3, due: 112 }, colCrt), colCrt + 112 * 86400);
+  assert.equal(profileStore.computeDueFromApkgImport({ type: 1, queue: 1, due: 1700000600 }, colCrt), 1700000600);
+  assert.equal(profileStore.computeDueFromApkgImport({ type: 0, queue: 0, due: 42 }, colCrt), 42);
+  assert.equal(profileStore.computeDueFromApkgImport({ type: 2, queue: -1, due: 115 }, colCrt), colCrt + 115 * 86400);
+  assert.equal(profileStore.computeDueFromApkgImport({ type: 0, queue: -1, due: 42 }, colCrt), 42);
+  assert.equal(profileStore.computeDueForApkgExport({ type: 3, queue: 3, due: colCrt + 112 * 86400 }, colCrt), 112);
+  assert.equal(profileStore.computeDueForApkgExport({ type: 2, queue: -1, due: colCrt + 115 * 86400 }, colCrt), 115);
+
+  const bundle = fs.readFileSync(new URL('../assets/index-CDBUcjrH.js', import.meta.url), 'utf8');
+  assert.equal(bundle.includes('cObj.type===1||cObj.type===3?(cObj.due>1e9?1:3):cObj.queue'), true, 'Q1 queue 1 vs 3 epoch/day distinction must exist in bundle');
+  assert.equal(bundle.includes('匯入的遺失卡片'), true, 'Q1 lost-deck fallback deck name must exist in bundle');
+  assert.equal(bundle.includes('lostDeckCardCount'), true, 'Q1 lostDeckCardCount return field must exist in bundle');
+});
+
+test('Q3 Share Sheet export blob stays valid past 1 minute while unpinned blobs expire after 30s TTL (fake timers)', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  try {
+    const revoked = [];
+    const reg = phase1.createExportBlobRegistry({
+      ttlMs: 30000,
+      maxEntries: 4,
+      onRevoke: (u) => revoked.push(u)
+    });
+
+    const unpinnedBlob = { size: 128, type: 'application/octet-stream' };
+    const sheetBlob = { size: 2048, type: 'application/octet-stream' };
+
+    reg.track('blob:unpinned', unpinnedBlob, Date.now());
+    reg.track('blob:sheet-open', sheetBlob, Date.now());
+    reg.retain('blob:sheet-open');
+
+    // Simulate caller calling revokeObjectURL right after anchor click
+    assert.equal(reg.revoke('blob:sheet-open'), false, 'Revoke must be deferred while Share Sheet is open');
+    assert.equal(revoked.length, 0);
+
+    // Advance fake clock by 35 seconds (> 30s TTL)
+    t.mock.timers.tick(35000);
+    reg.prune(Date.now());
+    assert.equal(reg.get('blob:unpinned'), null, 'Unpinned export blob must expire after 30s TTL');
+    assert.equal(reg.get('blob:sheet-open'), sheetBlob, 'Active Share Sheet blob must NOT expire after 35s');
+
+    // Advance fake clock another 35 seconds (total 70s > 1 minute!)
+    t.mock.timers.tick(35000);
+    reg.prune(Date.now());
+    assert.equal(reg.get('blob:sheet-open'), sheetBlob, 'Active Share Sheet blob must remain valid past 1 minute (70s)');
+    assert.equal(reg.isRetained('blob:sheet-open'), true);
+
+    // User clicks Share or closes sheet -> release immediately cleans and revokes
+    reg.release('blob:sheet-open');
+    assert.equal(reg.get('blob:sheet-open'), null);
+    assert.equal(reg.size(), 0);
+    assert.deepEqual(revoked, ['blob:sheet-open']);
+  } finally {
+    t.mock.timers.reset();
+  }
+});
+
+test('Q4/Q5/Q6 White-bg dark ink mapper, swipe target/angle/multi-touch guards, and incremental added-node button collector', () => {
+  // Q4: White and bright strokes map to dark legible ink on white PNG background
+  assert.equal(phase5.mapStrokeColorForWhiteBg('#ffffff', false), '#111827');
+  assert.equal(phase5.mapStrokeColorForWhiteBg('#60a5fa', false), '#1d4ed8');
+  assert.equal(phase5.mapStrokeColorForWhiteBg('#f87171', false), '#dc2626');
+  assert.equal(phase5.mapStrokeColorForWhiteBg('#111827', false), '#111827');
+
+  // Q5: Blocked touchstart targets
+  assert.equal(phase5.shouldIgnoreSwipeStartTarget([{ tagName: 'INPUT' }]), true);
+  assert.equal(phase5.shouldIgnoreSwipeStartTarget([{ tagName: 'TEXTAREA' }]), true);
+  assert.equal(phase5.shouldIgnoreSwipeStartTarget([{ tagName: 'CANVAS' }]), true);
+  assert.equal(phase5.shouldIgnoreSwipeStartTarget([{ tagName: 'DIV', isContentEditable: true }]), true);
+  assert.equal(
+    phase5.shouldIgnoreSwipeStartTarget([{ tagName: 'TD' }, { tagName: 'TABLE', scrollWidth: 900, clientWidth: 400 }]),
+    true,
+    'Horizontally scrollable table must block review swipe'
+  );
+  assert.equal(
+    phase5.shouldIgnoreSwipeStartTarget([{ tagName: 'CODE' }, { tagName: 'PRE', scrollWidth: 800, clientWidth: 360, overflowX: 'auto' }]),
+    true,
+    'Horizontally scrollable code block must block review swipe'
+  );
+  assert.equal(
+    phase5.shouldIgnoreSwipeStartTarget([{ tagName: 'SPAN', className: 'katex-display', scrollWidth: 720, clientWidth: 360 }]),
+    true,
+    'Wide KaTeX formula must block review swipe'
+  );
+  assert.equal(
+    phase5.shouldIgnoreSwipeStartTarget([{ tagName: 'DIV', scrollWidth: 400, clientWidth: 400, overflowX: 'visible' }]),
+    false,
+    'Non-scrollable plain card div must allow swipe'
+  );
+
+  // Q5: Multi-touch, blocked target, minimum displacement, and angle ratio thresholds
+  assert.equal(phase5.classifyReviewSwipe({ swipesEnabled: true, dx: -130, dy: 0, dt: 180, isMultiTouch: true }), null);
+  assert.equal(phase5.classifyReviewSwipe({ swipesEnabled: true, dx: 130, dy: 0, dt: 180, startX: 120, isBlockedTarget: true }), null);
+  assert.equal(phase5.classifyReviewSwipe({ swipesEnabled: true, dx: -70, dy: 0, dt: 180 }), null);
+  assert.equal(phase5.classifyReviewSwipe({ swipesEnabled: true, dx: -95, dy: 46, dt: 180 }), null);
+  assert.equal(phase5.classifyReviewSwipe({ swipesEnabled: true, dx: -120, dy: 30, dt: 180 }), 'more');
+  assert.equal(phase5.classifyReviewSwipe({ swipesEnabled: true, dx: 120, dy: 25, dt: 180, startX: 120 }), 'undo');
+  assert.equal(phase5.classifyReviewSwipe({ swipesEnabled: true, dx: 55, dy: 100, dt: 180, scrollTop: 0 }), null);
+  assert.equal(phase5.classifyReviewSwipe({ swipesEnabled: true, dx: 15, dy: 110, dt: 180, scrollTop: 0 }), 'scratchpad');
+
+  // Q6: Incremental addedNodes collector only touches newly added buttons, never unrelated existing nodes
+  const existingBtn = { nodeType: 1, tagName: 'BUTTON', id: 'old' };
+  const newBtnA = { nodeType: 1, tagName: 'BUTTON', id: 'new-a' };
+  const newBtnB = { nodeType: 1, tagName: 'BUTTON', id: 'new-b' };
+  const addedRow = { nodeType: 1, tagName: 'TR', querySelectorAll: (sel) => (sel === 'button' ? [newBtnB] : []) };
+  const collected = phase5.collectButtonsFromAddedNodes([newBtnA, addedRow, { nodeType: 3 }]);
+  assert.deepEqual(Array.from(collected, (b) => b.id), ['new-a', 'new-b']);
+  assert.equal(collected.includes(existingBtn), false);
+});
+
+test('Order B (3.3) Image resize (1600px max long edge), alpha detection, and JPEG 0.85 vs PNG selection', () => {
+  assert.deepEqual({ ...editorV33.computeScaledDimensions(4000, 3000, 1600) }, { width: 1600, height: 1200, resized: true, scale: 0.4 });
+  assert.deepEqual({ ...editorV33.computeScaledDimensions(2400, 3600, 1600) }, { width: 1067, height: 1600, resized: true, scale: 1600 / 3600 });
+  assert.deepEqual({ ...editorV33.computeScaledDimensions(800, 600, 1600) }, { width: 800, height: 600, resized: false, scale: 1 });
+
+  const opaqueRgba = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255]);
+  const transparentRgba = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 0, 0, 0, 255, 255]);
+  assert.equal(editorV33.hasAlphaTransparency(opaqueRgba), false);
+  assert.equal(editorV33.hasAlphaTransparency(transparentRgba), true);
+
+  const photoSpec = editorV33.chooseCompressedImageSpec({ width: 3200, height: 2400, mimeType: 'image/png', hasAlpha: false });
+  assert.equal(photoSpec.outputMime, 'image/jpeg');
+  assert.equal(photoSpec.ext, 'jpg');
+  assert.equal(photoSpec.quality, 0.85);
+  assert.equal(photoSpec.width, 1600);
+  assert.equal(photoSpec.height, 1200);
+
+  const alphaSpec = editorV33.chooseCompressedImageSpec({ width: 2000, height: 1000, mimeType: 'image/png', hasAlpha: true });
+  assert.equal(alphaSpec.outputMime, 'image/png');
+  assert.equal(alphaSpec.ext, 'png');
+  assert.equal(alphaSpec.width, 1600);
+  assert.equal(alphaSpec.height, 800);
+
+  const gifSpec = editorV33.chooseCompressedImageSpec({ width: 500, height: 500, mimeType: 'image/gif', hasAlpha: true });
+  assert.equal(gifSpec.passthrough, true);
+  assert.equal(gifSpec.outputMime, 'image/gif');
+});
+
+test('Order B (3.3) Safe HTML paste sanitizer strips external styles/scripts and keeps semantic formatting', () => {
+  const dirtyHtml =
+    '<!--StartFragment-->' +
+    '<b style="font-weight:normal" id="docs-internal-guid-1">' +
+    '<p style="font-family:Arial;color:rgb(255,0,0);font-size:24px" class="MsoNormal">' +
+    '<span style="background:yellow">重要</span> <strong class="x">粗體</strong> <em>斜體</em> H<sub>2</sub>O x<sup>2</sup>' +
+    '</p>' +
+    '<ul class="list"><li style="margin:0">項目一</li></ul>' +
+    '<a href="https://example.com/ref" onclick="evil()">參考連結</a>' +
+    '<a href="javascript:alert(1)">惡意連結</a>' +
+    '<script>alert("xss")</script><style>body{display:none}</style>' +
+    '</b><!--EndFragment-->';
+
+  const clean = editorV33.sanitizePastedHtml(dirtyHtml, 'fallback');
+  assert.doesNotMatch(clean, /style=|class=|id=|onclick=|<script|<style|<span|javascript:/i);
+  assert.ok(clean.includes('<strong>粗體</strong>'));
+  assert.ok(clean.includes('<em>斜體</em>'));
+  assert.ok(clean.includes('H<sub>2</sub>O'));
+  assert.ok(clean.includes('x<sup>2</sup>'));
+  assert.ok(clean.includes('<ul><li>項目一</li></ul>'));
+  assert.ok(clean.includes('<a href="https://example.com/ref">參考連結</a>'));
+  assert.ok(clean.includes('惡意連結'));
+
+  const plainWrapped = '<div style="font-size:18px;color:#333"><span class="abc">純文字內容</span></div>';
+  assert.equal(editorV33.sanitizePastedHtml(plainWrapped, '純文字內容'), '純文字內容');
+});
+
+test('Order B (3.3) Tag autocomplete ranking/application and rich editor toolbar helpers (sup/sub, lists, color, link, table)', () => {
+  const tags = [
+    { tag: '醫學::生化', count: 12 },
+    { tag: '醫學::解剖', count: 5 },
+    { tag: '內科::醫學常識', count: 20 },
+    { tag: 'English::IELTS', count: 8 }
+  ];
+  const sug1 = editorV33.suggestTags(tags, '醫學', 2, 5);
+  assert.deepEqual(Array.from(sug1.slice(0, 2)), ['醫學::生化', '醫學::解剖']);
+  assert.equal(sug1[2], '內科::醫學常識');
+
+  const sug2 = editorV33.suggestTags(tags, '醫學::生化 醫', 7, 5);
+  assert.equal(sug2.includes('醫學::生化'), false);
+  assert.equal(sug2[0], '醫學::解剖');
+
+  const applied = editorV33.applyTagSuggestion('English::IELTS 醫', 16, '醫學::解剖');
+  assert.equal(applied.value, 'English::IELTS 醫學::解剖 ');
+
+  assert.equal(editorV33.wrapFieldSelection('H2O', 1, 2, '<sub>', '</sub>').value, 'H<sub>2</sub>O');
+  assert.equal(editorV33.wrapFieldSelection('E=mc2', 4, 5, '<sup>', '</sup>').value, 'E=mc<sup>2</sup>');
+  assert.equal(
+    editorV33.wrapFieldSelection('重點', 0, 2, '<span style="color:#dc2626;">', '</span>').value,
+    '<span style="color:#dc2626;">重點</span>'
+  );
+
+  assert.equal(editorV33.formatAsHtmlList('A\nB', 0, 3, false).value, '<ul><li>A</li><li>B</li></ul>');
+  assert.equal(editorV33.formatAsHtmlList('Step 1\nStep 2', 0, 13, true).value, '<ol><li>Step 1</li><li>Step 2</li></ol>');
+
+  assert.ok(editorV33.insertHtmlLink('看這裡', 0, 3, 'javascript:alert(1)', '看這裡').error);
+  assert.equal(
+    editorV33.insertHtmlLink('看這裡', 0, 3, 'ankiweb.net', 'AnkiWeb').value,
+    '<a href="https://ankiweb.net">AnkiWeb</a>'
+  );
+
+  const tbl = editorV33.generateHtmlTable(3, 2, true);
+  assert.match(tbl, /^<table[^>]*><thead><tr><th[^>]*>標題 1<\/th><th[^>]*>標題 2<\/th><\/tr><\/thead><tbody>/);
+  assert.equal((tbl.match(/<tr>/g) || []).length, 3);
+});
+
 
 
 

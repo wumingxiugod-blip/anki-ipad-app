@@ -951,6 +951,45 @@ textarea:focus-visible,
   border-color: var(--anki-accent);
 }
 
+/* ==========================================================================
+   10. ORDER B / 3.3 (v24): TAG AUTOCOMPLETE DROPDOWN & EDITOR POPOVERS
+   ========================================================================== */
+.anki-tag-ac-dropdown {
+  position: fixed;
+  z-index: 10070;
+  max-height: 240px;
+  overflow-y: auto;
+  background: var(--anki-bg-surface);
+  color: var(--anki-text);
+  border: 1px solid var(--anki-border);
+  border-radius: 10px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.32);
+  padding: 4px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", sans-serif;
+}
+
+.anki-tag-ac-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--anki-text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.anki-tag-ac-item:hover,
+.anki-tag-ac-item.is-active {
+  background: var(--anki-accent);
+  color: #ffffff;
+}
+
 
 
 

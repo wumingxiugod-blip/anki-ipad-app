@@ -136,8 +136,10 @@
     var fsrsBefore = involvesReview ? pendingFsrsBefore : undefined;
     var fsrsAfter = involvesReview ? readFsrsSnapshot() : undefined;
     pendingFsrsBefore = undefined;
+    var customLabel = window.__ANKI_UNDO_NEXT_LABEL__;
+    window.__ANKI_UNDO_NEXT_LABEL__ = null;
     stack.push({
-      label: inferLabel(ops),
+      label: customLabel ? String(customLabel) : inferLabel(ops),
       timestamp: Date.now(),
       fsrsBefore: fsrsBefore,
       fsrsAfter: fsrsAfter,
@@ -302,6 +304,12 @@
     stack: stack,
     undo: performUndo,
     redo: performRedo,
+    flushNow: function () {
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushPendingOps();
+      }
+    },
     attachHooks: attachDexieUndoHooks
   };
 })();

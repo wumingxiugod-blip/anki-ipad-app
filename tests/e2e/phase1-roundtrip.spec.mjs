@@ -57,93 +57,137 @@ function startServer() {
   });
 }
 
-async function buildFilteredDeckApkgBytes() {
+async function buildQ1EquivalenceApkgPair() {
   const SQL = await initSqlJs();
-  const db = new SQL.Database();
   const nowSec = Math.floor(Date.now() / 1000);
   const colCrt = nowSec - 86400 * 100; // collection created 100 days ago
-
-  db.run(`
-    CREATE TABLE col (
-      id integer primary key, crt integer not null, mod integer not null,
-      scm integer not null, ver integer not null, dty integer not null,
-      usn integer not null, ls integer not null, conf text not null,
-      models text not null, decks text not null, dconf text not null, tags text not null
-    );
-    CREATE TABLE notes (
-      id integer primary key, guid text not null, mid integer not null,
-      mod integer not null, usn integer not null, tags text not null,
-      flds text not null, sfld integer not null, csum integer not null,
-      flags integer not null, data text not null
-    );
-    CREATE TABLE cards (
-      id integer primary key, nid integer not null, did integer not null,
-      ord integer not null, mod integer not null, usn integer not null,
-      type integer not null, queue integer not null, due integer not null,
-      ivl integer not null, factor integer not null, reps integer not null,
-      lapses integer not null, left integer not null, odue integer not null,
-      odid integer not null, flags integer not null, data text not null
-    );
-    CREATE TABLE revlog (
-      id integer primary key, cid integer not null, usn integer not null,
-      ease integer not null, ivl integer not null, lastIvl integer not null,
-      factor integer not null, time integer not null, type integer not null
-    );
-  `);
-
   const origDeckId = 1700000001001;
   const filteredDeckId = 1700000009999;
   const missingOrigDeckId = 1700000008888;
+  const missingDid = 1700000007777;
   const mid = 1700000002001;
 
-  const models = {
-    [String(mid)]: {
-      id: mid,
-      name: 'Basic',
-      type: 0,
-      flds: [{ name: 'Front', ord: 0 }, { name: 'Back', ord: 1 }],
-      tmpls: [{ name: 'Card 1', ord: 0, qfmt: '{{Front}}', afmt: '{{FrontSide}}<hr id=answer>{{Back}}' }],
-      css: '.card { font-size: 20px; }'
+  // 6 equivalence cards covering: New, Review, Intraday Learning, Intraday Relearning, Interday Relearning, Suspended Review
+  const cardSpecs = [
+    { cid: 1700000020001, nid: 1700000010001, guid: 'eq_new_1', label: '新卡', type: 0, queue: 0, due: 42, ivl: 0, reps: 0 },
+    { cid: 1700000020002, nid: 1700000010002, guid: 'eq_rev_2', label: '複習卡', type: 2, queue: 2, due: 115, ivl: 12, reps: 4 },
+    { cid: 1700000020003, nid: 1700000010003, guid: 'eq_lrn_3', label: '學習中', type: 1, queue: 1, due: nowSec + 600, ivl: 0, reps: 1 },
+    { cid: 1700000020004, nid: 1700000010004, guid: 'eq_relrn_intra_4', label: '重學(當日)', type: 3, queue: 1, due: nowSec + 900, ivl: 1, reps: 5 },
+    { cid: 1700000020005, nid: 1700000010005, guid: 'eq_relrn_inter_5', label: '重學(跨日)', type: 3, queue: 3, due: 112, ivl: 2, reps: 6 },
+    { cid: 1700000020006, nid: 1700000010006, guid: 'eq_susp_6', label: '已暫停', type: 2, queue: -1, due: 118, ivl: 20, reps: 8 }
+  ];
+
+  async function makeApkg(inFilteredDeck) {
+    const db = new SQL.Database();
+    db.run(`
+      CREATE TABLE col (
+        id integer primary key, crt integer not null, mod integer not null,
+        scm integer not null, ver integer not null, dty integer not null,
+        usn integer not null, ls integer not null, conf text not null,
+        models text not null, decks text not null, dconf text not null, tags text not null
+      );
+      CREATE TABLE notes (
+        id integer primary key, guid text not null, mid integer not null,
+        mod integer not null, usn integer not null, tags text not null,
+        flds text not null, sfld integer not null, csum integer not null,
+        flags integer not null, data text not null
+      );
+      CREATE TABLE cards (
+        id integer primary key, nid integer not null, did integer not null,
+        ord integer not null, mod integer not null, usn integer not null,
+        type integer not null, queue integer not null, due integer not null,
+        ivl integer not null, factor integer not null, reps integer not null,
+        lapses integer not null, left integer not null, odue integer not null,
+        odid integer not null, flags integer not null, data text not null
+      );
+      CREATE TABLE revlog (
+        id integer primary key, cid integer not null, usn integer not null,
+        ease integer not null, ivl integer not null, lastIvl integer not null,
+        factor integer not null, time integer not null, type integer not null
+      );
+    `);
+
+    const models = {
+      [String(mid)]: {
+        id: mid,
+        name: 'Basic',
+        type: 0,
+        flds: [{ name: 'Front', ord: 0 }, { name: 'Back', ord: 1 }],
+        tmpls: [{ name: 'Card 1', ord: 0, qfmt: '{{Front}}', afmt: '{{FrontSide}}<hr id=answer>{{Back}}' }],
+        css: '.card { font-size: 20px; }'
+      }
+    };
+    const decks = {
+      [String(origDeckId)]: { id: origDeckId, name: '目標原牌組', desc: '', dyn: 0 },
+      [String(filteredDeckId)]: { id: filteredDeckId, name: '臨時篩選牌組', desc: '', dyn: 1 }
+    };
+
+    db.run(
+      'INSERT INTO col VALUES (1, ?, ?, ?, 11, 0, -1, 0, ?, ?, ?, ?, ?)',
+      [colCrt, nowSec, nowSec * 1000, '{}', JSON.stringify(models), JSON.stringify(decks), '{}', '{}']
+    );
+
+    for (const sp of cardSpecs) {
+      db.run(
+        'INSERT INTO notes VALUES (?, ?, ?, ?, -1, ?, ?, ?, 0, 0, ?)',
+        [sp.nid, sp.guid, mid, nowSec, ' eqtest ', `${sp.label}\x1f答案-${sp.label}`, sp.label, '']
+      );
+      if (!inFilteredDeck) {
+        db.run(
+          'INSERT INTO cards VALUES (?, ?, ?, 0, ?, -1, ?, ?, ?, ?, 2500, ?, 0, 0, 0, 0, 0, ?)',
+          [sp.cid, sp.nid, origDeckId, nowSec, sp.type, sp.queue, sp.due, sp.ivl, sp.reps, '']
+        );
+      } else {
+        // Inside filtered deck: did = filteredDeckId, odid = origDeckId, odue = original due,
+        // and queue inside filtered deck is 1 (unless suspended/buried < 0)
+        const filtQueue = sp.queue < 0 ? sp.queue : 1;
+        const filtDue = 999999;
+        db.run(
+          'INSERT INTO cards VALUES (?, ?, ?, 0, ?, -1, ?, ?, ?, ?, 2500, ?, 0, 0, ?, ?, 0, ?)',
+          [sp.cid, sp.nid, filteredDeckId, nowSec, sp.type, filtQueue, filtDue, sp.ivl, sp.reps, sp.due, origDeckId, '']
+        );
+      }
     }
+
+    if (inFilteredDeck) {
+      // Extra Card 7: odid missing, did valid (filteredDeckId) -> falls back to filteredDeckId
+      db.run(
+        'INSERT INTO notes VALUES (?, ?, ?, ?, -1, ?, ?, ?, 0, 0, ?)',
+        [1700000010007, 'eq_fallback_did_7', mid, nowSec, ' eqtest ', '退回原did\x1f答案7', '退回原did', '']
+      );
+      db.run(
+        'INSERT INTO cards VALUES (?, ?, ?, 0, ?, -1, 2, 2, 105, 8, 2500, 2, 0, 0, 110, ?, 0, ?)',
+        [1700000020007, 1700000010007, filteredDeckId, nowSec, missingOrigDeckId, '']
+      );
+
+      // Extra Card 8: BOTH odid AND did missing -> must go into '匯入的遺失卡片' deck (not dropped!)
+      db.run(
+        'INSERT INTO notes VALUES (?, ?, ?, ?, -1, ?, ?, ?, 0, 0, ?)',
+        [1700000010008, 'eq_lost_deck_8', mid, nowSec, ' eqtest ', '雙遺失牌組卡\x1f答案8', '雙遺失牌組卡', '']
+      );
+      db.run(
+        'INSERT INTO cards VALUES (?, ?, ?, 0, ?, -1, 2, 1, 999999, 10, 2500, 3, 0, 0, 120, ?, 0, ?)',
+        [1700000020008, 1700000010008, missingDid, nowSec, missingOrigDeckId, '']
+      );
+    }
+
+    const sqliteBytes = db.export();
+    db.close();
+    const zip = new JSZip();
+    zip.file('collection.anki21', sqliteBytes);
+    zip.file('media', '{}');
+    const buf = await zip.generateAsync({ type: 'uint8array' });
+    return Array.from(buf);
+  }
+
+  return {
+    normalBytes: await makeApkg(false),
+    filteredBytes: await makeApkg(true),
+    colCrt,
+    origDeckId,
+    filteredDeckId,
+    cardSpecs
   };
-  const decks = {
-    [String(origDeckId)]: { id: origDeckId, name: '目標原牌組', desc: '', dyn: 0 },
-    [String(filteredDeckId)]: { id: filteredDeckId, name: '臨時篩選牌組', desc: '', dyn: 1 }
-  };
-
-  db.run(
-    'INSERT INTO col VALUES (1, ?, ?, ?, 11, 0, -1, 0, ?, ?, ?, ?, ?)',
-    [colCrt, nowSec, nowSec * 1000, '{}', JSON.stringify(models), JSON.stringify(decks), '{}', '{}']
-  );
-
-  // Note 1: Card inside filtered deck with valid odid -> should restore to origDeckId, due from odue=115, queue=2 (from type=2)
-  db.run(
-    'INSERT INTO notes VALUES (?, ?, ?, ?, -1, ?, ?, ?, 0, 0, ?)',
-    [1700000010001, 'guid_filtered_restore_1', mid, nowSec, ' filtered ', '篩選卡1\x1f答案1', '篩選卡1', '']
-  );
-  db.run(
-    'INSERT INTO cards VALUES (?, ?, ?, 0, ?, -1, 2, 1, 999999, 12, 2500, 4, 0, 0, 115, ?, 0, ?)',
-    [1700000020001, 1700000010001, filteredDeckId, nowSec, origDeckId, '']
-  );
-
-  // Note 2: Card with odid pointing to a non-existent deck -> must fall back to original did (filteredDeckId)
-  db.run(
-    'INSERT INTO notes VALUES (?, ?, ?, ?, -1, ?, ?, ?, 0, 0, ?)',
-    [1700000010002, 'guid_filtered_fallback_2', mid, nowSec, ' filtered ', '篩選卡2\x1f答案2', '篩選卡2', '']
-  );
-  db.run(
-    'INSERT INTO cards VALUES (?, ?, ?, 0, ?, -1, 2, 2, 105, 8, 2500, 2, 0, 0, 110, ?, 0, ?)',
-    [1700000020002, 1700000010002, filteredDeckId, nowSec, missingOrigDeckId, '']
-  );
-
-  const sqliteBytes = db.export();
-  db.close();
-
-  const zip = new JSZip();
-  zip.file('collection.anki21', sqliteBytes);
-  zip.file('media', '{}');
-  const buf = await zip.generateAsync({ type: 'uint8array' });
-  return { bytes: Array.from(buf), colCrt, origDeckId, filteredDeckId };
 }
 
 async function run() {
@@ -317,49 +361,78 @@ async function run() {
     assert.deepEqual(roundTripRes.selNotesGuids, ['guid_e2e_spaced_001'], 'Selected-note .apkg must only export chosen note');
     assert.match(roundTripRes.badZipMsg, /檔案格式無效/);
     assert.equal(roundTripRes.mediaSnapFound, true, 'Deck deletion must create with-media auto-snapshot');
+    console.log('  ✔ [E2E 1/4] Phase 1 APKG Round-trip + P4 Spaced/Encoded/Entity Media + Selected-Notes Export + Non-ZIP Guard + Pre-Delete Media Snapshot + Rule 5 Zero Blob Leak');
 
     // -----------------------------------------------------------------------
-    // 2. P1 Filtered Deck sql.js Import Test (did <- odid, due <- odue, queue <- type,
-    //    no odid/odue stored, fallback when odid missing, message reports N restored)
+    // 2. Q1 Filtered Deck Equivalence Test (Normal vs Filtered Deck import must
+    //    produce IDENTICAL did, due, queue across New, Review, Intraday Learn,
+    //    Intraday Relearn, Interday Relearn, Suspended) + Missing odid/did -> Lost Deck
     // -----------------------------------------------------------------------
-    const filteredFixture = await buildFilteredDeckApkgBytes();
+    const q1Pair = await buildQ1EquivalenceApkgPair();
     const p1Res = await page.evaluate(async (fixture) => {
       const db = window.__ANKI_DB__;
-      await db.decks.clear(); await db.models.clear(); await db.notes.clear();
-      await db.cards.clear(); await db.reviewLogs.clear(); await db.media.clear();
-
-      // Pre-seed a deck with the SAME name ('目標原牌組') and a DIFFERENT id to prove odid is remapped via deckIdMap!
       const remappedDeckId = 1799999990001;
-      await db.decks.put({ id: remappedDeckId, name: '目標原牌組', description: 'existing', createdAt: Math.floor(Date.now() / 1000) });
 
-      const apkgFile = new File([new Uint8Array(fixture.bytes)], 'filtered-test.apkg', { type: 'application/octet-stream' });
-      const stages = [];
-      const res = await window.__ANKI_IMPORT_APKG__(apkgFile, (p) => { if (p && p.stage) stages.push(p.stage); });
-      const cards = await db.cards.toArray();
-      const notes = await db.notes.toArray();
-      const c1 = cards.find((c) => c.id === 1700000020001);
-      const c2 = cards.find((c) => c.id === 1700000020002);
+      async function importClean(bytes, filename) {
+        await db.decks.clear(); await db.models.clear(); await db.notes.clear();
+        await db.cards.clear(); await db.reviewLogs.clear(); await db.media.clear();
+        // Pre-seed same-named deck with different ID to verify deckIdMap remapping
+        await db.decks.put({ id: remappedDeckId, name: '目標原牌組', description: 'existing', createdAt: Math.floor(Date.now() / 1000) });
+        const apkgFile = new File([new Uint8Array(bytes)], filename, { type: 'application/octet-stream' });
+        const stages = [];
+        const res = await window.__ANKI_IMPORT_APKG__(apkgFile, (p) => { if (p && p.stage) stages.push(p.stage); });
+        const cards = await db.cards.toArray();
+        const decks = await db.decks.toArray();
+        const byId = {};
+        cards.forEach((c) => { byId[c.id] = c; });
+        return { res, finalStage: stages[stages.length - 1] || '', byId, decks };
+      }
+
+      const normalRun = await importClean(fixture.normalBytes, 'q1-normal.apkg');
+      const filteredRun = await importClean(fixture.filteredBytes, 'q1-filtered.apkg');
+
+      const lostDeck = filteredRun.decks.find((d) => d.name === '匯入的遺失卡片');
       return {
         remappedDeckId,
-        restoredFilteredCount: res.restoredFilteredCount,
-        finalStage: stages[stages.length - 1] || '',
-        c1,
-        c2,
-        notesCount: notes.length
+        normalById: normalRun.byId,
+        filteredById: filteredRun.byId,
+        restoredFilteredCount: filteredRun.res.restoredFilteredCount,
+        lostDeckCardCount: filteredRun.res.lostDeckCardCount,
+        finalStage: filteredRun.finalStage,
+        lostDeckId: lostDeck ? lostDeck.id : null
       };
-    }, filteredFixture);
+    }, q1Pair);
 
-    assert.equal(p1Res.restoredFilteredCount, 1, 'Exactly 1 card with valid odid must be restored');
-    assert.match(p1Res.finalStage, /1 張條件牌組內的卡片已還原到原牌組/);
-    assert.equal(p1Res.c1.did, p1Res.remappedDeckId, 'Card 1 did must be restored to remapped original deck ID');
-    assert.equal(p1Res.c1.queue, 2, 'Card 1 queue must be restored from type=2');
-    assert.equal(p1Res.c1.odid, undefined, 'DB must NOT retain odid');
-    assert.equal(p1Res.c1.odue, undefined, 'DB must NOT retain odue');
-    // Expected due date from odue=115 days after colCrt:
-    const expectedDueSec = filteredFixture.colCrt + 115 * 86400;
-    assert.ok(Math.abs(p1Res.c1.due - expectedDueSec) <= 86400, `Card 1 due (${p1Res.c1.due}) should reflect odue=115 (~${expectedDueSec})`);
-    assert.equal(p1Res.c2.did, filteredFixture.filteredDeckId, 'Card 2 with unknown odid must fall back to original did');
-    assert.equal(p1Res.c2.odid, undefined, 'DB must NOT retain odid on fallback card either');
+    assert.equal(p1Res.restoredFilteredCount, 6, 'All 6 cards with valid odid must be restored');
+    assert.equal(p1Res.lostDeckCardCount, 1, 'Exactly 1 card with both missing odid and missing did must enter lost deck');
+    assert.match(p1Res.finalStage, /6 張條件牌組內的卡片已還原到原牌組/);
+    assert.match(p1Res.finalStage, /匯入的遺失卡片/);
+    assert.ok(p1Res.lostDeckId, 'Lost deck "匯入的遺失卡片" must be created');
+
+    for (const sp of q1Pair.cardSpecs) {
+      const normCard = p1Res.normalById[sp.cid];
+      const filtCard = p1Res.filteredById[sp.cid];
+      assert.ok(normCard && filtCard, `Both normal and filtered imports must contain card ${sp.label}`);
+      assert.equal(filtCard.did, normCard.did, `[${sp.label}] did must match normal import exactly`);
+      assert.equal(filtCard.did, p1Res.remappedDeckId, `[${sp.label}] did must map to remappedDeckId`);
+      assert.equal(filtCard.due, normCard.due, `[${sp.label}] due must match normal import exactly`);
+      assert.equal(filtCard.queue, normCard.queue, `[${sp.label}] queue must match normal import exactly`);
+      assert.equal(filtCard.odid, undefined, `[${sp.label}] DB must NOT retain odid`);
+      assert.equal(filtCard.odue, undefined, `[${sp.label}] DB must NOT retain odue`);
+    }
+
+    // Extra card 7: unknown odid, valid did -> falls back to filteredDeckId
+    const c7 = p1Res.filteredById[1700000020007];
+    assert.equal(c7.did, q1Pair.filteredDeckId, 'Unknown odid with valid did must fall back to original did');
+    assert.equal(c7.odid, undefined);
+
+    // Extra card 8: both odid and did missing -> placed into '匯入的遺失卡片' deck
+    const c8 = p1Res.filteredById[1700000020008];
+    assert.ok(c8, 'Card with missing odid & did must NOT be dropped');
+    assert.equal(c8.did, p1Res.lostDeckId, 'Card with missing odid & did must be placed in 匯入的遺失卡片');
+    assert.equal(c8.queue, 2);
+    assert.equal(c8.due, q1Pair.colCrt + 120 * 86400);
+    console.log('  ✔ [E2E 2/4] P1 & Q1 6-State Normal vs Filtered Deck Equivalence (new/review/intraday learn/intraday relearn/interday relearn/suspended) + Missing odid Fallback + Missing odid&did -> 匯入的遺失卡片');
 
     // -----------------------------------------------------------------------
     // 3. Phase 5 Real-Browser Checks (viewport, 16px input, 100dvh, touch-action,
@@ -370,7 +443,7 @@ async function run() {
 
       // Open Preferences to verify 16px input font-size on iPad width (<= 1024px) & aria-labels on icon buttons
       window.__ANKI_OPEN_PREFS__();
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, 450));
       const numInput = document.querySelector('#anki-prefs-modal-root input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), #anki-prefs-modal-root select');
       const inputFontSize = numInput ? parseFloat(getComputedStyle(numInput).fontSize) : 0;
       const closeBtn = document.getElementById('anki-prefs-x');
@@ -464,12 +537,179 @@ async function run() {
     await reviewerSpBtn.click();
     const spOverlay = page.locator('#anki-scratchpad-layer');
     await spOverlay.waitFor({ state: 'visible', timeout: 5000 });
-    await page.locator('#sp-close').click();
+
+    // Q4: Draw with WHITE ink in scratchpad on Reviewer, save-to-field, verify opaque white PNG + dark stroke + field name + Undo restores note
+    const q4Res = await page.evaluate(async () => {
+      const db = window.__ANKI_DB__;
+      const ctx = window.__ANKI_REVIEW_CTX__;
+      const beforeNote = await db.notes.get(ctx.card.nid);
+      const beforeBack = beforeNote.flds[1];
+
+      // Pick white ink color button (#ffffff)
+      document.querySelector('[data-sp-col="#ffffff"]')?.click();
+      document.querySelector('[data-sp-w="8"]')?.click();
+      const c = document.getElementById('anki-scratchpad-canvas');
+      c.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 2, pointerType: 'pen', clientX: 200, clientY: 200, pressure: 0.9, bubbles: true }));
+      c.dispatchEvent(new PointerEvent('pointermove', { pointerId: 2, pointerType: 'pen', clientX: 320, clientY: 260, pressure: 0.9, bubbles: true }));
+      c.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2, pointerType: 'pen', clientX: 320, clientY: 260, bubbles: true }));
+
+      document.getElementById('sp-save-insert')?.click();
+      await new Promise((r) => setTimeout(r, 300));
+
+      const toastEl = document.getElementById('anki-action-toast');
+      const toastText = toastEl ? toastEl.textContent : '';
+      const afterInsertNote = await db.notes.get(ctx.card.nid);
+      const afterInsertBack = afterInsertNote.flds[1];
+
+      // Inspect saved PNG pixels: corner must be opaque white (255,255,255,255) and image must contain dark stroke pixels
+      const m = afterInsertBack.match(/sketch_\d+\.png/);
+      const mediaRec = m ? await db.media.get(m[0]) : null;
+      let cornerPixel = null;
+      let hasDarkStroke = false;
+      if (mediaRec && mediaRec.blob) {
+        const bmp = await createImageBitmap(mediaRec.blob);
+        const testCvs = document.createElement('canvas');
+        testCvs.width = bmp.width;
+        testCvs.height = bmp.height;
+        const tctx = testCvs.getContext('2d');
+        tctx.drawImage(bmp, 0, 0);
+        const data = tctx.getImageData(0, 0, bmp.width, bmp.height).data;
+        cornerPixel = [data[0], data[1], data[2], data[3]];
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i] < 80 && data[i + 1] < 80 && data[i + 2] < 80 && data[i + 3] === 255) {
+            hasDarkStroke = true;
+            break;
+          }
+        }
+        bmp.close();
+      }
+
+      // Click Undo button on toast -> note back field must revert to exact previous content
+      document.getElementById('anki-action-toast-btn')?.click();
+      await new Promise((r) => setTimeout(r, 300));
+      const afterUndoNote = await db.notes.get(ctx.card.nid);
+
+      return {
+        toastText,
+        inserted: afterInsertBack.includes('<img src="sketch_'),
+        cornerPixel,
+        hasDarkStroke,
+        revertedExact: afterUndoNote.flds[1] === beforeBack
+      };
+    });
+
+    assert.equal(q4Res.inserted, true, 'Q4 scratchpad save must insert sketch into reviewer card field');
+    assert.match(q4Res.toastText, /Back|背面/, 'Q4 toast must name the target field');
+    assert.match(q4Res.toastText, /復原/, 'Q4 toast must include clickable Undo button');
+    assert.deepEqual(q4Res.cornerPixel, [255, 255, 255, 255], 'Q4 PNG must have opaque white background');
+    assert.equal(q4Res.hasDarkStroke, true, 'Q4 white-ink stroke must map to dark legible ink on white PNG');
+    assert.equal(q4Res.revertedExact, true, 'Q4 clicking Undo on toast must restore note via Undo stack');
+    console.log('  ✔ [E2E 3/4] Phase 5 iPad + Q4/Q6 (viewport, 16px input, touch-action, debounced aria-label, Apple Pencil scratchpad, opaque white PNG + dark stroke + Undo restore)');
+
+    // -----------------------------------------------------------------------
+    // 4. Order B (3.3) Real-Browser Checks: Image Resize/Compression (1600px JPEG
+    //    vs Alpha PNG), HTML Paste Sanitizer, Rich Toolbar, & Tag Autocomplete
+    // -----------------------------------------------------------------------
+    const b33Res = await page.evaluate(async () => {
+      // 4a. Test real canvas compressImageForCard: 2200x1400 opaque PNG -> 1600x1018 JPEG
+      const bigCvs = document.createElement('canvas');
+      bigCvs.width = 2200;
+      bigCvs.height = 1400;
+      const bctx = bigCvs.getContext('2d');
+      bctx.fillStyle = '#2563eb';
+      bctx.fillRect(0, 0, 2200, 1400);
+      bctx.fillStyle = '#f59e0b';
+      bctx.fillRect(300, 300, 1200, 600);
+      const bigPngBlob = await new Promise((r) => bigCvs.toBlob(r, 'image/png'));
+      const photoOut = await window.__ANKI_EDITOR_V33__.compressImageForCard(bigPngBlob);
+
+      // 4b. Test 1200x800 transparent PNG -> stays image/png
+      const alphaCvs = document.createElement('canvas');
+      alphaCvs.width = 1200;
+      alphaCvs.height = 800;
+      const actx = alphaCvs.getContext('2d');
+      actx.clearRect(0, 0, 1200, 800);
+      actx.fillStyle = 'rgba(220,38,38,0.85)';
+      actx.fillRect(200, 200, 400, 300);
+      const alphaPngBlob = await new Promise((r) => alphaCvs.toBlob(r, 'image/png'));
+      const alphaOut = await window.__ANKI_EDITOR_V33__.compressImageForCard(alphaPngBlob);
+
+      // 4c. Seed distinct tags and refresh cache
+      const db = window.__ANKI_DB__;
+      const notes = await db.notes.toArray();
+      if (notes[0]) {
+        await db.notes.update(notes[0].id, { tags: ['醫學::解剖', '醫學::生理', 'E2E標籤'] });
+      }
+      await window.__ANKI_EDITOR_V33__.refreshTagCache(true);
+
+      return {
+        photoMime: photoOut.mimeType,
+        photoW: photoOut.width,
+        photoH: photoOut.height,
+        alphaMime: alphaOut.mimeType,
+        alphaW: alphaOut.width,
+        alphaH: alphaOut.height
+      };
+    });
+
+    assert.equal(b33Res.photoMime, 'image/jpeg', 'Opaque 2200x1400 photo must compress to JPEG');
+    assert.equal(b33Res.photoW, 1600);
+    assert.equal(b33Res.photoH, 1018);
+    assert.equal(b33Res.alphaMime, 'image/png', 'Transparent PNG must preserve PNG format');
+    assert.equal(b33Res.alphaW, 1200);
+    assert.equal(b33Res.alphaH, 800);
+
+    // Return to Deck list and open Add Card dialog to test live Toolbar + Tag Autocomplete
+    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    await page.waitForFunction(() => Boolean(window.__ANKI_EDITOR_V33__), null, { timeout: 10000 });
+    await page.locator('button:has-text("新增")').first().click();
+    const frontTa = page.locator('textarea.add-card-field-0').first();
+    await frontTa.waitFor({ state: 'visible', timeout: 8000 });
+    await page.waitForTimeout(250);
+
+    const addModalRes = await page.evaluate(async () => {
+      const ta = document.querySelector('textarea.add-card-field-0');
+      const bar = ta && ta.previousElementSibling;
+      const toolLabels = bar ? Array.from(bar.querySelectorAll('button')).map((b) => b.getAttribute('aria-label') || b.title || b.textContent) : [];
+
+      // Click superscript button on selected text
+      ta.focus();
+      ta.value = 'E=mc2';
+      ta.setSelectionRange(4, 5);
+      bar.querySelector('button[aria-label*="上標"]')?.click();
+      const afterSup = ta.value;
+
+      // Test tag autocomplete dropdown
+      const tagInput = document.querySelector('input[placeholder*="醫學"]');
+      tagInput.focus();
+      await new Promise((r) => setTimeout(r, 150));
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(tagInput, '醫學');
+      tagInput.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 100));
+      const acItems = Array.from(document.querySelectorAll('#anki-tag-autocomplete-list .anki-tag-ac-item')).map((el) => el.textContent);
+      const firstOpt = document.querySelector('#anki-tag-autocomplete-list .anki-tag-ac-item');
+      if (firstOpt) firstOpt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      const tagAfterPick = tagInput.value;
+
+      return { toolLabels, afterSup, acItems, tagAfterPick };
+    });
+
+    assert.ok(addModalRes.toolLabels.some((l) => /上標/.test(l)), 'Toolbar must include superscript button');
+    assert.ok(addModalRes.toolLabels.some((l) => /下標/.test(l)), 'Toolbar must include subscript button');
+    assert.ok(addModalRes.toolLabels.some((l) => /清單/.test(l)), 'Toolbar must include list buttons');
+    assert.ok(addModalRes.toolLabels.some((l) => /顏色/.test(l)), 'Toolbar must include text color button');
+    assert.ok(addModalRes.toolLabels.some((l) => /連結/.test(l)), 'Toolbar must include link button');
+    assert.ok(addModalRes.toolLabels.some((l) => /表格/.test(l)), 'Toolbar must include table button');
+    assert.equal(addModalRes.afterSup, 'E=mc<sup>2</sup>');
+    assert.ok(addModalRes.acItems.some((t) => t.includes('醫學::')), 'Tag autocomplete must show matching tags');
+    assert.match(addModalRes.tagAfterPick, /醫學::/);
 
     assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join('; ')}`);
     assert.equal(consoleErrors.length, 0, `Unexpected console errors: ${consoleErrors.join('; ')}`);
+    console.log('  ✔ [E2E 4/4] Order B (3.3) Card Editor (2200x1400 opaque PNG -> 1600px JPEG 0.85, alpha PNG preserved, live rich toolbar sup/sub/list/color/link/table, live Tag Autocomplete)');
 
-    console.log('✅ E2E passed: Round-trip (spaced/encoded/entity media + selected .apkg + non-ZIP + media snapshot), P1 Filtered Deck sql.js restore, Rule 5 zero media blob leak, and Phase 5 iPad touch/Pencil/a11y.');
+    console.log('✅ E2E passed: Round-trip, Q1 6-state Filtered Deck Equivalence + Lost Deck, Q4 White-bg PNG + Undo, Rule 5 zero media blob leak, Phase 5 iPad, and Order B (3.3) Editor.');
   } finally {
     await browser.close();
     server.close();

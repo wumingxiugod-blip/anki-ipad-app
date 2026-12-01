@@ -69,7 +69,7 @@ test('serves index.html, PNG PWA icons, deduplicated WASM, vendored offline libs
   assert.equal(swRes.status, 200);
   assert.match(swRes.headers.get('cache-control') || '', /no-cache/);
   const swText = await swRes.text();
-  assert.match(swText, /anki-ipad-v23/);
+  assert.match(swText, /anki-ipad-v24/);
 
   const buildMetaRes = await fetch(`${baseUrl}/assets/anki-build-meta.js`);
   assert.equal(buildMetaRes.status, 200);
@@ -77,6 +77,8 @@ test('serves index.html, PNG PWA icons, deduplicated WASM, vendored offline libs
   assert.equal(phase1Res.status, 200);
   const phase5Res = await fetch(`${baseUrl}/assets/anki-phase5-ipad-a11y.js`);
   assert.equal(phase5Res.status, 200);
+  const editorV33Res = await fetch(`${baseUrl}/assets/anki-editor-v33.js`);
+  assert.equal(editorV33Res.status, 200);
 
   // Phase 5: index.html viewport must not lock zoom
   assert.doesNotMatch(homeBody, /maximum-scale|user-scalable\s*=\s*no/i);

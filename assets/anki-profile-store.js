@@ -41,13 +41,19 @@
   }
 
   // Official Anki SQLite due semantics:
-  // - queue === 2 (review): days since col.crt (0..N), whereas this PWA stores Unix seconds (> 1e6).
+  // - queue === 2 (review) & queue === 3 (interday day-learn): days since col.crt (0..N), whereas this PWA stores Unix seconds (> 1e6).
+  // - queue < 0 (suspended/buried) with type === 2: also stores days since col.crt in Anki SQLite.
   // - queue === 0 (new): card position / order (small integer).
-  // - queue === 1 or 3 (learning / relearning): Unix seconds timestamp.
+  // - queue === 1 (intraday learning): Unix seconds timestamp.
+  function usesCollectionDayDue(card) {
+    if (!card) return false;
+    return card.queue === 2 || card.queue === 3 || (card.queue < 0 && card.type === 2);
+  }
+
   function computeDueForApkgExport(card, colCrtSec) {
     if (!card) return 0;
     var crt = Math.floor(Number(colCrtSec) || Math.floor(Date.now() / 1000));
-    if (card.queue === 2) {
+    if (usesCollectionDayDue(card)) {
       var rawDue = Number(card.due || 0);
       if (rawDue > 1e6) {
         return Math.round((rawDue - crt) / 86400);
@@ -62,9 +68,9 @@
   function computeDueFromApkgImport(card, colCrtSec) {
     if (!card) return 0;
     var crt = Math.floor(Number(colCrtSec) || Math.floor(Date.now() / 1000));
-    if (card.queue === 2) {
+    if (usesCollectionDayDue(card)) {
       var rawDue = Number(card.due || 0);
-      // Desktop Anki stores review due as integer days since col.crt (typically -3650 .. +36500)
+      // Desktop Anki stores review / interday-learn due as integer days since col.crt (typically -3650 .. +36500)
       if (rawDue > -50000 && rawDue < 100000) {
         return crt + Math.round(rawDue) * 86400;
       }

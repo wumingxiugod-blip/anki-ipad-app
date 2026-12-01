@@ -112,6 +112,76 @@
     );
   }
 
+  /**
+   * Pure export-blob TTL registry with Share Sheet pin protection (Q3):
+   * - Unpinned export blobs expire after ttlMs (default 30s) or LRU eviction past maxEntries.
+   * - Blobs pinned via retain(url) (while Share/Save Sheet is open) are NEVER pruned by TTL
+   *   or revoked early even after 1+ minute, until release(url) is called on sheet close.
+   */
+  function createExportBlobRegistry(opts) {
+    var cfg = opts || {};
+    var ttlMs = Math.max(1000, Number(cfg.ttlMs != null ? cfg.ttlMs : 30000));
+    var maxEntries = Math.max(1, Number(cfg.maxEntries != null ? cfg.maxEntries : 8));
+    var onRevoke = typeof cfg.onRevoke === 'function' ? cfg.onRevoke : function () {};
+    var entries = new Map();
+    var retained = new Set();
+
+    function prune(nowMs) {
+      var now = Number(nowMs != null ? nowMs : Date.now());
+      entries.forEach(function (entry, key) {
+        if (!retained.has(key) && now - entry.createdAt > ttlMs) {
+          entries.delete(key);
+        }
+      });
+      if (entries.size > maxEntries) {
+        var keys = Array.from(entries.keys());
+        for (var i = 0; i < keys.length && entries.size > maxEntries; i++) {
+          if (!retained.has(keys[i])) {
+            entries.delete(keys[i]);
+          }
+        }
+      }
+    }
+
+    return {
+      track: function (url, blob, nowMs) {
+        if (!url || !blob) return false;
+        var now = Number(nowMs != null ? nowMs : Date.now());
+        prune(now);
+        entries.set(url, { blob: blob, createdAt: now });
+        return true;
+      },
+      get: function (url) {
+        var entry = entries.get(url);
+        return entry ? entry.blob : null;
+      },
+      retain: function (url) {
+        if (url) retained.add(url);
+      },
+      isRetained: function (url) {
+        return Boolean(url && retained.has(url));
+      },
+      release: function (url) {
+        if (!url) return;
+        retained.delete(url);
+        entries.delete(url);
+        try { onRevoke(url); } catch (e) {}
+      },
+      revoke: function (url) {
+        if (!url) return false;
+        if (retained.has(url)) {
+          // Deferred until Share Sheet closes so user can still share after 1+ minute
+          return false;
+        }
+        entries.delete(url);
+        try { onRevoke(url); } catch (e) {}
+        return true;
+      },
+      prune: prune,
+      size: function () { return entries.size; }
+    };
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       formatByteSize: formatByteSize,
@@ -120,7 +190,8 @@
       shouldUseShareSheet: shouldUseShareSheet,
       classifyDbHealthError: classifyDbHealthError,
       buildScopedExportSubset: buildScopedExportSubset,
-      isTrackableExportBlob: isTrackableExportBlob
+      isTrackableExportBlob: isTrackableExportBlob,
+      createExportBlobRegistry: createExportBlobRegistry
     };
     return;
   }
@@ -373,30 +444,26 @@
   // 1.1: iPad STANDALONE BLOB DOWNLOAD INTERCEPTOR + USER-GESTURE SHARE SHEET
   // Does NOT modify compressed bundle Ni; intercepts <a download href="blob:...">
   // =========================================================================
-  var blobUrlRegistry = new Map();
-  var retainedShareBlobs = new Set();
   var MAX_TRACKED_EXPORTS = 8;
   var EXPORT_BLOB_TTL_MS = 30000;
   var origCreateObjectURL = URL.createObjectURL.bind(URL);
   var origRevokeObjectURL = URL.revokeObjectURL.bind(URL);
   var origAnchorClick = HTMLAnchorElement.prototype.click;
+  var activeShareSheetCleanup = null;
 
-  function pruneBlobUrlRegistry(nowMs) {
-    var now = nowMs || Date.now();
-    blobUrlRegistry.forEach(function (entry, key) {
-      if (!retainedShareBlobs.has(key) && now - entry.createdAt > EXPORT_BLOB_TTL_MS) {
-        blobUrlRegistry.delete(key);
-      }
-    });
-    if (blobUrlRegistry.size > MAX_TRACKED_EXPORTS) {
-      var keys = Array.from(blobUrlRegistry.keys());
-      for (var i = 0; i < keys.length && blobUrlRegistry.size > MAX_TRACKED_EXPORTS; i++) {
-        if (!retainedShareBlobs.has(keys[i])) {
-          blobUrlRegistry.delete(keys[i]);
-        }
-      }
+  var exportBlobRegistry = createExportBlobRegistry({
+    ttlMs: EXPORT_BLOB_TTL_MS,
+    maxEntries: MAX_TRACKED_EXPORTS,
+    onRevoke: function (url) {
+      try { origRevokeObjectURL(url); } catch (e) {}
     }
-  }
+  });
+
+  // Periodic sweep only evicts unpinned export blobs older than 30s; active Share Sheets stay valid indefinitely
+  var idlePruneTimer = setInterval(function () {
+    exportBlobRegistry.prune(Date.now());
+  }, 15000);
+  if (idlePruneTimer && typeof idlePruneTimer.unref === 'function') idlePruneTimer.unref();
 
   URL.createObjectURL = function (obj) {
     var url = origCreateObjectURL(obj);
@@ -404,19 +471,17 @@
       // Rule 5: NEVER retain general card review image/audio/video blobs in RAM.
       // Only briefly track export-eligible blobs, evicted on revokeObjectURL or 30s TTL / max-8 cap.
       if (obj instanceof Blob && isTrackableExportBlob(obj)) {
-        pruneBlobUrlRegistry();
-        blobUrlRegistry.set(url, { blob: obj, createdAt: Date.now() });
+        exportBlobRegistry.track(url, obj, Date.now());
       }
     } catch (e) {}
     return url;
   };
 
   URL.revokeObjectURL = function (url) {
-    if (retainedShareBlobs.has(url)) {
+    if (exportBlobRegistry.isRetained(url)) {
       return;
     }
-    blobUrlRegistry.delete(url);
-    return origRevokeObjectURL(url);
+    exportBlobRegistry.revoke(url);
   };
 
   function triggerNativeDownload(blob, filename) {
@@ -431,9 +496,13 @@
   }
 
   function showShareOrSaveSheet(blob, filename, trackedUrl) {
+    if (typeof activeShareSheetCleanup === 'function') {
+      activeShareSheetCleanup();
+      activeShareSheetCleanup = null;
+    }
     var old = document.getElementById('anki-share-save-sheet');
     if (old) old.remove();
-    if (trackedUrl) retainedShareBlobs.add(trackedUrl);
+    if (trackedUrl) exportBlobRegistry.retain(trackedUrl);
 
     var c = theme();
     var ov = document.createElement('div');
@@ -442,14 +511,17 @@
     ov.setAttribute('aria-modal', 'true');
     ov.style.cssText = 'position:fixed;inset:0;z-index:10070;background:rgba(0,0,0,0.62);display:flex;align-items:center;justify-content:center;padding:16px;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang TC",sans-serif;';
 
+    var cleaned = false;
     function cleanup() {
+      if (cleaned) return;
+      cleaned = true;
+      if (activeShareSheetCleanup === cleanup) activeShareSheetCleanup = null;
       ov.remove();
       if (trackedUrl) {
-        retainedShareBlobs.delete(trackedUrl);
-        blobUrlRegistry.delete(trackedUrl);
-        try { origRevokeObjectURL(trackedUrl); } catch (e) {}
+        exportBlobRegistry.release(trackedUrl);
       }
     }
+    activeShareSheetCleanup = cleanup;
 
     ov.onclick = function (e) { if (e.target === ov) cleanup(); };
 
@@ -534,8 +606,7 @@
           window.__ANKI_EXPORT_OVERRIDE_FILENAME__ = null;
           this.download = dlName;
         }
-        var trackedEntry = blobUrlRegistry.get(href);
-        var blob = trackedEntry ? trackedEntry.blob : null;
+        var blob = exportBlobRegistry.get(href);
         if (blob) {
           var env = isStandaloneIos();
           var canShareFiles = canShareBlobAsFile(blob, dlName);
@@ -687,8 +758,15 @@
 
         try {
           var importResult = await origImport.apply(this, arguments);
+          var notesParts = [];
           if (importResult && Number(importResult.restoredFilteredCount) > 0) {
-            toast('ℹ️ ' + importResult.restoredFilteredCount + ' 張條件牌組內的卡片已還原到原牌組');
+            notesParts.push(importResult.restoredFilteredCount + ' 張條件牌組內的卡片已還原到原牌組');
+          }
+          if (importResult && Number(importResult.lostDeckCardCount) > 0) {
+            notesParts.push(importResult.lostDeckCardCount + ' 張卡片原牌組遺失，已放入「匯入的遺失卡片」');
+          }
+          if (notesParts.length > 0) {
+            toast('ℹ️ ' + notesParts.join('；'));
           }
           return importResult;
         } catch (err) {
@@ -954,6 +1032,7 @@
     classifyDbHealthError: classifyDbHealthError,
     buildScopedExportSubset: buildScopedExportSubset,
     isTrackableExportBlob: isTrackableExportBlob,
-    getTrackedExportBlobCount: function () { pruneBlobUrlRegistry(); return blobUrlRegistry.size; }
+    createExportBlobRegistry: createExportBlobRegistry,
+    getTrackedExportBlobCount: function () { exportBlobRegistry.prune(Date.now()); return exportBlobRegistry.size(); }
   };
 })();

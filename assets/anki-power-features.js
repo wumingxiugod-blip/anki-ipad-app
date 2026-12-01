@@ -1171,6 +1171,7 @@
   }
 
   window.addEventListener('paste', async function (ev) {
+    if (window.__ANKI_EDITOR_V33__) return;
     if (ev.defaultPrevented) return;
     if (document.getElementById('anki-io-studio-dlg')) return;
     var target = ev.target;

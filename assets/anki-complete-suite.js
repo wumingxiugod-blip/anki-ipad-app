@@ -2642,19 +2642,46 @@
         out.width = Math.round(cropW * scale);
         out.height = Math.round(cropH * scale);
         var octx = out.getContext('2d');
-        octx.fillStyle = document.documentElement.classList.contains('dark') ? '#1c1c1e' : '#ffffff';
+        // Q4: Always export with opaque white background and dark high-contrast ink so images stay legible in both dark theme and Desktop Anki
+        octx.fillStyle = '#ffffff';
         octx.fillRect(0, 0, out.width, out.height);
-        octx.drawImage(
-          canvas,
-          Math.round(minX * dpr),
-          Math.round(minY * dpr),
-          Math.round(cropW * dpr),
-          Math.round(cropH * dpr),
-          0,
-          0,
-          out.width,
-          out.height
-        );
+        octx.save();
+        octx.scale(scale, scale);
+        octx.translate(-minX, -minY);
+        var mapInk = (window.__ANKI_PHASE5__ && typeof window.__ANKI_PHASE5__.mapStrokeColorForWhiteBg === 'function')
+          ? window.__ANKI_PHASE5__.mapStrokeColorForWhiteBg
+          : function (hex) { return String(hex || '').toLowerCase() === '#ffffff' ? '#111827' : (hex || '#111827'); };
+
+        strokes.forEach(function (st) {
+          if (!st.pts || !st.pts.length) return;
+          octx.save();
+          var isHl = !st.erase && st.alpha != null && st.alpha < 1;
+          var ink = st.erase ? '#ffffff' : mapInk(st.color, isHl);
+          octx.globalCompositeOperation = 'source-over';
+          octx.globalAlpha = st.erase ? 1 : (st.alpha != null ? st.alpha : 1);
+          octx.strokeStyle = ink;
+          octx.fillStyle = ink;
+          octx.lineCap = 'round';
+          octx.lineJoin = 'round';
+          if (st.pts.length === 1) {
+            var r = st.erase ? Math.max(10, st.width * 2) : Math.max(1.5, st.width * 0.6);
+            octx.beginPath();
+            octx.arc(st.pts[0].x, st.pts[0].y, r, 0, Math.PI * 2);
+            octx.fill();
+          } else {
+            octx.beginPath();
+            octx.moveTo(st.pts[0].x, st.pts[0].y);
+            for (var i = 1; i < st.pts.length; i++) {
+              var pressure = st.pts[i].p > 0 ? st.pts[i].p : 0.7;
+              octx.lineWidth = st.erase ? Math.max(18, st.width * 3) : Math.max(1.2, st.width * (0.65 + pressure * 0.7));
+              octx.lineTo(st.pts[i].x, st.pts[i].y);
+            }
+            octx.stroke();
+          }
+          octx.restore();
+        });
+        octx.restore();
+
         out.toBlob(function (blob) {
           if (!blob) reject(new Error('無法產生手寫圖片'));
           else resolve(blob);
@@ -2715,18 +2742,44 @@
           return;
         }
 
-        // Priority 2: Append to current reviewing card's back/last field
+        // Priority 2: Append to current reviewing card's back/last field with field name + Undo stack button (Q4)
         var ctxRev = window.__ANKI_REVIEW_CTX__;
         if (db && db.notes && ctxRev && ctxRev.card && ctxRev.card.nid) {
           var note = await db.notes.get(ctxRev.card.nid);
           if (note && Array.isArray(note.flds) && note.flds.length > 0) {
             var targetIdx = note.flds.length > 1 ? note.flds.length - 1 : 0;
+            var fieldName = '欄位 #' + (targetIdx + 1);
+            try {
+              if (db.models && note.mid != null) {
+                var model = await db.models.get(note.mid);
+                if (model && Array.isArray(model.flds) && model.flds[targetIdx] && model.flds[targetIdx].name) {
+                  fieldName = model.flds[targetIdx].name;
+                }
+              }
+            } catch (e) {}
             var prev = String(note.flds[targetIdx] || '');
-            note.flds[targetIdx] = prev + (prev ? '<div style="margin-top:8px;">' : '<div>') + imgTag + '</div>';
-            note.mod = Math.floor(Date.now() / 1000);
-            await db.notes.put(note);
+            var nextFlds = note.flds.slice();
+            nextFlds[targetIdx] = prev + (prev ? '<div style="margin-top:8px;">' : '<div>') + imgTag + '</div>';
+            window.__ANKI_UNDO_NEXT_LABEL__ = '插入手寫圖片（' + fieldName + '）';
+            await db.notes.update(note.id, {
+              flds: nextFlds,
+              mod: Math.floor(Date.now() / 1000)
+            });
+            if (window.__ANKI_UNDO_MANAGER__ && typeof window.__ANKI_UNDO_MANAGER__.flushNow === 'function') {
+              window.__ANKI_UNDO_MANAGER__.flushNow();
+            }
             if (typeof ctxRev.reloadCard === 'function') ctxRev.reloadCard();
-            toast('✅ 已存成圖片並插入目前卡片欄位（' + fileName + '）！');
+            showActionToast(
+              '✅ 已存圖並插入「' + fieldName + '」欄位（' + fileName + '）',
+              '復原',
+              async function () {
+                if (typeof window.__ANKI_UNDO__ === 'function') {
+                  await window.__ANKI_UNDO__(function () {
+                    if (ctxRev && typeof ctxRev.reloadCard === 'function') ctxRev.reloadCard();
+                  });
+                }
+              }
+            );
             layer.remove();
             return;
           }
@@ -2958,19 +3011,70 @@
     };
   }
 
-  // Real 3-Direction Touch Swipes in Reviewer (opt-in, default OFF)
+  function showActionToast(message, actionLabel, onAction) {
+    var old = document.getElementById('anki-action-toast');
+    if (old) old.remove();
+    var box = document.createElement('div');
+    box.id = 'anki-action-toast';
+    box.setAttribute('role', 'status');
+    box.style.cssText = 'position:fixed;bottom:78px;left:50%;transform:translateX(-50%);z-index:10090;display:flex;align-items:center;gap:10px;background:#1f2328;color:#fff;font-size:13px;padding:8px 14px;border-radius:10px;box-shadow:0 10px 26px rgba(0,0,0,0.42);border:1px solid rgba(255,255,255,0.16);max-width:calc(100vw - 24px);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang TC",sans-serif;';
+    var msgSpan = document.createElement('span');
+    msgSpan.textContent = message;
+    box.appendChild(msgSpan);
+    if (actionLabel && typeof onAction === 'function') {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'anki-action-toast-btn';
+      btn.textContent = actionLabel;
+      btn.style.cssText = 'padding:4px 10px;font-size:12px;font-weight:600;border-radius:6px;border:none;background:#3b82f6;color:#fff;cursor:pointer;white-space:nowrap;';
+      btn.onclick = function () {
+        box.remove();
+        onAction();
+      };
+      box.appendChild(btn);
+    }
+    document.body.appendChild(box);
+    setTimeout(function () { if (box.parentNode) box.remove(); }, 5500);
+  }
+
+  window.addEventListener('anki:db-changed', function (ev) {
+    if (ev && ev.detail && (ev.detail.action === 'undo' || ev.detail.action === 'redo')) {
+      var ctxRev = window.__ANKI_REVIEW_CTX__;
+      if (ctxRev && typeof ctxRev.reloadCard === 'function') {
+        ctxRev.reloadCard();
+      }
+    }
+  });
+
+  // Real 3-Direction Touch Swipes in Reviewer (opt-in, default OFF; Q5 hardened)
   var touchStart = null;
   document.addEventListener('touchstart', function (e) {
     if (!window.__ANKI_REVIEW_CTX__ || !window.__ANKI_REVIEW_CTX__.card) return;
     if (document.getElementById('anki-scratchpad-layer')) return;
-    if (e.touches.length !== 1) return;
+    if (e.touches.length !== 1) {
+      touchStart = null;
+      return;
+    }
+    var blocked = Boolean(
+      window.__ANKI_PHASE5__ &&
+      typeof window.__ANKI_PHASE5__.isSwipeStartBlocked === 'function' &&
+      window.__ANKI_PHASE5__.isSwipeStartBlocked(e.target)
+    );
     var scrollEl = document.querySelector('.anki-native-scroll-wrap');
     touchStart = {
       x: e.touches[0].clientX,
       y: e.touches[0].clientY,
       t: Date.now(),
-      scrollTop: scrollEl ? scrollEl.scrollTop : 0
+      scrollTop: scrollEl ? scrollEl.scrollTop : 0,
+      isBlockedTarget: blocked,
+      isMultiTouch: false
     };
+  }, { passive: true });
+
+  document.addEventListener('touchmove', function (e) {
+    if (touchStart && e.touches.length > 1) {
+      touchStart.isMultiTouch = true;
+    }
   }, { passive: true });
 
   document.addEventListener('touchend', function (e) {
@@ -2983,10 +3087,21 @@
     var dt = Date.now() - touchStart.t;
     var startX = touchStart.x;
     var scrollTop = touchStart.scrollTop;
+    var isBlockedTarget = touchStart.isBlockedTarget;
+    var isMultiTouch = touchStart.isMultiTouch || (e.touches && e.touches.length > 0);
     touchStart = null;
 
     var swipeAction = (window.__ANKI_PHASE5__ && typeof window.__ANKI_PHASE5__.classifyReviewSwipe === 'function')
-      ? window.__ANKI_PHASE5__.classifyReviewSwipe({ swipesEnabled: cfg.swipesEnabled, dx: dx, dy: dy, dt: dt, startX: startX, scrollTop: scrollTop })
+      ? window.__ANKI_PHASE5__.classifyReviewSwipe({
+          swipesEnabled: cfg.swipesEnabled,
+          dx: dx,
+          dy: dy,
+          dt: dt,
+          startX: startX,
+          scrollTop: scrollTop,
+          isBlockedTarget: isBlockedTarget,
+          isMultiTouch: isMultiTouch
+        })
       : null;
 
     if (swipeAction === 'more' && window.__ANKI_OPEN_MORE_MENU__) {
@@ -2994,7 +3109,13 @@
       window.__ANKI_OPEN_MORE_MENU__(ctx.card, ctx.deck, ctx.skipCard, ctx.reloadCard, null);
     } else if (swipeAction === 'undo') {
       if (typeof window.__ANKI_UNDO__ === 'function') {
-        window.__ANKI_UNDO__();
+        Promise.resolve(window.__ANKI_UNDO__()).then(function (ok) {
+          if (ok) {
+            showActionToast('↩ 已復原', '重做', function () {
+              if (typeof window.__ANKI_REDO__ === 'function') window.__ANKI_REDO__();
+            });
+          }
+        });
       } else {
         toast('目前無可復原的操作');
       }
@@ -3002,7 +3123,7 @@
       toggleScratchpad();
     }
 
-    if (cfg.tapZonesEnabled && dt < 280 && Math.abs(dx) < 12 && Math.abs(dy) < 12 && window.__ANKI_REVIEW_CTX__.isAnswer) {
+    if (!isBlockedTarget && !isMultiTouch && cfg.tapZonesEnabled && dt < 280 && Math.abs(dx) < 12 && Math.abs(dy) < 12 && window.__ANKI_REVIEW_CTX__.isAnswer) {
       var ratio = end.clientX / window.innerWidth;
       if (ratio < 0.18) {
         var againBtn = document.querySelector('.anki-native-rate-btn.rate-again');
