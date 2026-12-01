@@ -665,7 +665,7 @@ async function run() {
     await page.locator('button:has-text("新增")').first().click();
     const frontTa = page.locator('textarea.add-card-field-0').first();
     await frontTa.waitFor({ state: 'visible', timeout: 8000 });
-    await page.waitForTimeout(250);
+    await page.waitForSelector('.anki-rich-mini-toolbar[data-anki-v33-extended="1"]', { timeout: 5000 });
 
     const addModalRes = await page.evaluate(async () => {
       const ta = document.querySelector('textarea.add-card-field-0');

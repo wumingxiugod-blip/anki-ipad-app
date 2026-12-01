@@ -9,6 +9,7 @@
     "build": "node --check server.js",
     "lint": "node --check server.js",
     "precache": "node scripts/generate-sw-precache.mjs",
+    "generate:fsrs-golden": "node scripts/generate-fsrs6-golden.mjs",
     "test": "node --test server.test.js tests/enhancements.test.js",
     "test:e2e": "node tests/e2e/phase1-roundtrip.spec.mjs"
   },
@@ -20,6 +21,7 @@
   "devDependencies": {
     "jszip": "^3.10.2",
     "playwright": "^1.65.1",
-    "sql.js": "^1.17.0"
+    "sql.js": "^1.17.0",
+    "ts-fsrs": "^6.0.1"
   }
 }

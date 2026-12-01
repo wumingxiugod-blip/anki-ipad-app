@@ -2,18 +2,18 @@
 (function () {
   'use strict';
   var BUILD_META = {
-    appVersion: '24.0',
-    swCacheName: 'anki-ipad-v24',
-    buildTime: '2026-12-01T05:16:29.560Z',
+    appVersion: '25.0',
+    swCacheName: 'anki-ipad-v25',
+    buildTime: '2026-12-01T11:03:31.837Z',
     precacheCount: 57,
-    manifestHash: 'e5ef6ae650ec603d64e6a9925ca1b7995943760d948110f2d750cbdc9ea2c468',
+    manifestHash: 'f8004178f9f0cc1404a1fd0a55dbdc1225ec9aafc65b373f882fb369039766ec',
     assetHashes: {
       './apple-touch-icon.png': '821a29af2e382241399ee2e390a937b753a3cbf98593e083955978eead484a07',
       './assets/anki-browser-menus.js': '64ea6375602845d6ba96dc58c1fed9f52f7b47bdf5941d96b25360c14c22c313',
       './assets/anki-complete-suite.js': '9fbdab9773e6ba5cf8d16e441c5633f3a73cfbf63a2f9c7f2da3b947de131485',
       './assets/anki-editor-v33.js': '4dace41785f188a31d0d199addba4a559ee62d80d676db5679c6d6e24a8f3083',
       './assets/anki-export-tools.js': 'a7145a98ff5fd56e3bd049814e258a80cf525b56f1bd07e7a4752f3b300417dd',
-      './assets/anki-fsrs-optimizer.js': '126021c30b80c520b23fc86b8e337904130b90cb697178726439b2b9d334daf0',
+      './assets/anki-fsrs-optimizer.js': 'd3f64e96b2d0d7f37cff63f8d0b571d9b7a95cfbfbf55e88b01c431205224a40',
       './assets/anki-gdrive-sync.js': '4734d8cca2feedb4831e3600e30df42c46fb1df016a25678a4bdfb78dc1adb7f',
       './assets/anki-io-studio.js': 'c2a2e61c972ef739b7a52e9fa5c497193ea4b92defc79e6738819ac1c9a6c415',
       './assets/anki-math-renderer.js': '915e1fa0c6f132afc28a37c9f97af042473287a3c992a512019e2ff5cfd066c7',

@@ -1,0 +1,490 @@
+{
+  "generatedBy": "scripts/generate-fsrs6-golden.mjs",
+  "tsFsrsVersion": "6.0.1",
+  "algorithm": "FSRS-6",
+  "paramCount": 21,
+  "enableFuzz": false,
+  "shortTermMappingNote": "App always enables intraday learning/relearning steps (deckOptions.learningSteps=\"1m 10m\", relearningSteps=\"10m\") and same-day short-term stability (W[17..19]), corresponding to ts-fsrs enable_short_term=true. App has no toggle for enable_short_term=false. Review-day (elapsed>=1d) trajectories are also compared against enable_short_term=false to isolate long-term S/D formulas.",
+  "weights": {
+    "default": [
+      0.212,
+      1.2931,
+      2.3065,
+      8.2956,
+      6.4133,
+      0.8334,
+      3.0194,
+      0.001,
+      1.8722,
+      0.1666,
+      0.796,
+      1.4835,
+      0.0614,
+      0.2629,
+      1.6483,
+      0.6014,
+      1.8729,
+      0.5425,
+      0.0912,
+      0.0658,
+      0.1542
+    ],
+    "custom": [
+      0.35,
+      1.45,
+      2.8,
+      9.5,
+      6.8,
+      0.78,
+      2.6,
+      0.12,
+      1.75,
+      0.18,
+      0.85,
+      1.6,
+      0.08,
+      0.28,
+      1.5,
+      0.65,
+      1.95,
+      0.5,
+      0.12,
+      0.08,
+      0.25
+    ]
+  },
+  "pureFormulas": {
+    "decayFactorDefault": {
+      "decay": -0.1542,
+      "factor": 0.98034649
+    },
+    "decayFactorCustom": {
+      "decay": -0.25,
+      "factor": 0.5241579
+    },
+    "forgettingCurve": [
+      {
+        "wKey": "default",
+        "elapsedDays": 0,
+        "stability": 2.3065,
+        "expectedR": 1
+      },
+      {
+        "wKey": "default",
+        "elapsedDays": 2.3065,
+        "stability": 2.3065,
+        "expectedR": 0.9
+      },
+      {
+        "wKey": "default",
+        "elapsedDays": 5,
+        "stability": 2.3065,
+        "expectedR": 0.83886143
+      },
+      {
+        "wKey": "default",
+        "elapsedDays": 30,
+        "stability": 15,
+        "expectedR": 0.84588465
+      },
+      {
+        "wKey": "custom",
+        "elapsedDays": 10,
+        "stability": 8.5,
+        "expectedR": 0.88684061
+      }
+    ],
+    "nextInterval": [
+      {
+        "wKey": "default",
+        "stability": 2.3065,
+        "retention": 0.9,
+        "expectedDays": 2
+      },
+      {
+        "wKey": "default",
+        "stability": 18.16785,
+        "retention": 0.9,
+        "expectedDays": 18
+      },
+      {
+        "wKey": "default",
+        "stability": 18.16785,
+        "retention": 0.85,
+        "expectedDays": 35
+      },
+      {
+        "wKey": "custom",
+        "stability": 12.4,
+        "retention": 0.9,
+        "expectedDays": 12
+      },
+      {
+        "wKey": "custom",
+        "stability": 12.4,
+        "retention": 0.85,
+        "expectedDays": 22
+      }
+    ],
+    "initByRating": [
+      {
+        "rating": 1,
+        "stability": 0.212,
+        "difficulty": 6.4133,
+        "unclampedInitD": 6.4133
+      },
+      {
+        "rating": 2,
+        "stability": 1.2931,
+        "difficulty": 5.11217071,
+        "unclampedInitD": 5.11217071
+      },
+      {
+        "rating": 3,
+        "stability": 2.3065,
+        "difficulty": 2.11810397,
+        "unclampedInitD": 2.11810397
+      },
+      {
+        "rating": 4,
+        "stability": 8.2956,
+        "difficulty": 1,
+        "unclampedInitD": -4.7716307
+      }
+    ],
+    "reviewFromGoodAfter5Days": [
+      {
+        "rating": 1,
+        "prevS": 2.3065,
+        "prevD": 2.11810397,
+        "elapsedDays": 5,
+        "retrievability": 0.83886143,
+        "shortTermOn": {
+          "stability": 0.68259825,
+          "difficulty": 7.39450274,
+          "nextInterval90": 1,
+          "nextInterval85": 1
+        },
+        "shortTermOff": {
+          "stability": 0.68259825,
+          "difficulty": 7.39450274,
+          "nextInterval90": 1,
+          "nextInterval85": 1
+        }
+      },
+      {
+        "rating": 2,
+        "prevS": 2.3065,
+        "prevD": 2.11810397,
+        "elapsedDays": 5,
+        "retrievability": 0.83886143,
+        "shortTermOn": {
+          "stability": 11.84551583,
+          "difficulty": 4.75285849,
+          "nextInterval90": 12,
+          "nextInterval85": 23
+        },
+        "shortTermOff": {
+          "stability": 11.84551583,
+          "difficulty": 4.75285849,
+          "nextInterval90": 12,
+          "nextInterval85": 23
+        }
+      },
+      {
+        "rating": 3,
+        "prevS": 2.3065,
+        "prevD": 2.11810397,
+        "elapsedDays": 5,
+        "retrievability": 0.83886143,
+        "shortTermOn": {
+          "stability": 18.1678499,
+          "difficulty": 2.11121424,
+          "nextInterval90": 18,
+          "nextInterval85": 35
+        },
+        "shortTermOff": {
+          "stability": 18.1678499,
+          "difficulty": 2.11121424,
+          "nextInterval90": 18,
+          "nextInterval85": 35
+        }
+      },
+      {
+        "rating": 4,
+        "prevS": 2.3065,
+        "prevD": 2.11810397,
+        "elapsedDays": 5,
+        "retrievability": 0.83886143,
+        "shortTermOn": {
+          "stability": 32.01322223,
+          "difficulty": 1,
+          "nextInterval90": 32,
+          "nextInterval85": 61
+        },
+        "shortTermOff": {
+          "stability": 32.01322223,
+          "difficulty": 1,
+          "nextInterval90": 32,
+          "nextInterval85": 61
+        }
+      }
+    ],
+    "customWeightsReviewAfter10Days": [
+      {
+        "rating": 1,
+        "prevS": 2.8,
+        "prevD": 3.04117875,
+        "elapsedDays": 10,
+        "retrievability": 0.7681644,
+        "stability": 0.9393747,
+        "difficulty": 5.90466292,
+        "nextInterval90": 1
+      },
+      {
+        "rating": 2,
+        "prevS": 2.8,
+        "prevD": 3.04117875,
+        "elapsedDays": 10,
+        "retrievability": 0.7681644,
+        "stability": 17.8848034,
+        "difficulty": 4.13557592,
+        "nextInterval90": 18
+      },
+      {
+        "rating": 3,
+        "prevS": 2.8,
+        "prevD": 3.04117875,
+        "elapsedDays": 10,
+        "retrievability": 0.7681644,
+        "stability": 26.00738985,
+        "difficulty": 2.36648891,
+        "nextInterval90": 26
+      },
+      {
+        "rating": 4,
+        "prevS": 2.8,
+        "prevD": 3.04117875,
+        "elapsedDays": 10,
+        "retrievability": 0.7681644,
+        "stability": 48.05441021,
+        "difficulty": 1,
+        "nextInterval90": 48
+      }
+    ],
+    "sameDayShortTermFromAgain": [
+      {
+        "rating": 1,
+        "prevS": 0.212,
+        "prevD": 6.4133,
+        "elapsedDays": 0,
+        "stability": 0.08335672,
+        "difficulty": 8.80630447
+      },
+      {
+        "rating": 2,
+        "prevS": 0.212,
+        "prevD": 6.4133,
+        "elapsedDays": 0,
+        "stability": 0.212,
+        "difficulty": 7.60420977
+      },
+      {
+        "rating": 3,
+        "prevS": 0.212,
+        "prevD": 6.4133,
+        "elapsedDays": 0,
+        "stability": 0.24668919,
+        "difficulty": 6.40211507
+      },
+      {
+        "rating": 4,
+        "prevS": 0.212,
+        "prevD": 6.4133,
+        "elapsedDays": 0,
+        "stability": 0.42437996,
+        "difficulty": 5.20002037
+      }
+    ]
+  },
+  "trajectories": {
+    "reviewLifecycle90NoShort": [
+      {
+        "label": "new->Good",
+        "rating": 3,
+        "deltaDays": 0,
+        "scheduledDays": 3,
+        "state": 2,
+        "stability": 2.3065,
+        "difficulty": 2.11810397,
+        "dueIso": "2026-01-04T12:00:00.000Z"
+      },
+      {
+        "label": "+5d->Good",
+        "rating": 3,
+        "deltaDays": 5,
+        "scheduledDays": 18,
+        "state": 2,
+        "stability": 18.1678499,
+        "difficulty": 2.11121424,
+        "dueIso": "2026-01-24T12:00:00.000Z"
+      },
+      {
+        "label": "+18d->Hard",
+        "rating": 2,
+        "deltaDays": 18,
+        "scheduledDays": 50,
+        "state": 2,
+        "stability": 50.23231925,
+        "difficulty": 4.74828477,
+        "dueIso": "2026-03-15T12:00:00.000Z"
+      },
+      {
+        "label": "+30d->Easy",
+        "rating": 4,
+        "deltaDays": 30,
+        "scheduledDays": 162,
+        "state": 2,
+        "stability": 162.01295986,
+        "difficulty": 2.97863464,
+        "dueIso": "2026-08-04T12:00:00.000Z"
+      },
+      {
+        "label": "+90d->Again(lapse)",
+        "rating": 1,
+        "deltaDays": 90,
+        "scheduledDays": 4,
+        "state": 2,
+        "stability": 4.34722575,
+        "difficulty": 7.67735332,
+        "dueIso": "2026-05-28T12:00:00.000Z"
+      },
+      {
+        "label": "+2d->Good(recover)",
+        "rating": 3,
+        "deltaDays": 2,
+        "scheduledDays": 8,
+        "state": 2,
+        "stability": 7.68596438,
+        "difficulty": 7.66490434,
+        "dueIso": "2026-06-03T12:00:00.000Z"
+      }
+    ],
+    "reviewLifecycle85NoShort": [
+      {
+        "label": "new->Good",
+        "rating": 3,
+        "deltaDays": 0,
+        "scheduledDays": 4,
+        "state": 2,
+        "stability": 2.3065,
+        "difficulty": 2.11810397,
+        "dueIso": "2026-01-05T12:00:00.000Z"
+      },
+      {
+        "label": "+5d->Good",
+        "rating": 3,
+        "deltaDays": 5,
+        "scheduledDays": 35,
+        "state": 2,
+        "stability": 18.1678499,
+        "difficulty": 2.11121424,
+        "dueIso": "2026-02-10T12:00:00.000Z"
+      },
+      {
+        "label": "+25d->Good",
+        "rating": 3,
+        "deltaDays": 25,
+        "scheduledDays": 162,
+        "state": 2,
+        "stability": 85.01837384,
+        "difficulty": 2.1043314,
+        "dueIso": "2026-07-12T12:00:00.000Z"
+      }
+    ],
+    "shortTermLearning90": [
+      {
+        "label": "new->Again(1m)",
+        "rating": 1,
+        "deltaDays": 0,
+        "scheduledDays": 0,
+        "state": 1,
+        "stability": 0.212,
+        "difficulty": 6.4133,
+        "dueIso": "2026-01-01T12:01:00.000Z"
+      },
+      {
+        "label": "+1m->Hard(short-term)",
+        "rating": 2,
+        "deltaDays": 0.0006944444444444445,
+        "scheduledDays": 0,
+        "state": 1,
+        "stability": 0.212,
+        "difficulty": 7.60420977,
+        "dueIso": "2026-01-01T12:06:30.000Z"
+      },
+      {
+        "label": "+5m->Good(10m)",
+        "rating": 3,
+        "deltaDays": 0.003472222222222222,
+        "scheduledDays": 0,
+        "state": 1,
+        "stability": 0.24668919,
+        "difficulty": 7.59183393,
+        "dueIso": "2026-01-01T12:16:00.000Z"
+      },
+      {
+        "label": "+10m->Good(graduate)",
+        "rating": 3,
+        "deltaDays": 0.006944444444444444,
+        "scheduledDays": 1,
+        "state": 2,
+        "stability": 0.28420636,
+        "difficulty": 7.57947047,
+        "dueIso": "2026-01-02T12:16:00.000Z"
+      },
+      {
+        "label": "+3d->Good(review)",
+        "rating": 3,
+        "deltaDays": 3,
+        "scheduledDays": 3,
+        "state": 2,
+        "stability": 2.48507027,
+        "difficulty": 7.56711937,
+        "dueIso": "2026-01-07T12:16:00.000Z"
+      }
+    ],
+    "customWeights90NoShort": [
+      {
+        "label": "new->Good",
+        "rating": 3,
+        "deltaDays": 0,
+        "scheduledDays": 3,
+        "state": 2,
+        "stability": 2.8,
+        "difficulty": 3.04117875,
+        "dueIso": "2026-01-04T12:00:00.000Z"
+      },
+      {
+        "label": "+10d->Hard",
+        "rating": 2,
+        "deltaDays": 10,
+        "scheduledDays": 18,
+        "state": 2,
+        "stability": 17.8848034,
+        "difficulty": 4.13557592,
+        "dueIso": "2026-01-29T12:00:00.000Z"
+      },
+      {
+        "label": "+20d->Easy",
+        "rating": 4,
+        "deltaDays": 20,
+        "scheduledDays": 97,
+        "state": 2,
+        "stability": 97.40906788,
+        "difficulty": 1.8386915,
+        "dueIso": "2026-05-08T12:00:00.000Z"
+      }
+    ]
+  }
+}

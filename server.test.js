@@ -69,7 +69,7 @@ test('serves index.html, PNG PWA icons, deduplicated WASM, vendored offline libs
   assert.equal(swRes.status, 200);
   assert.match(swRes.headers.get('cache-control') || '', /no-cache/);
   const swText = await swRes.text();
-  assert.match(swText, /anki-ipad-v24/);
+  assert.match(swText, /anki-ipad-v25/);
 
   const buildMetaRes = await fetch(`${baseUrl}/assets/anki-build-meta.js`);
   assert.equal(buildMetaRes.status, 200);

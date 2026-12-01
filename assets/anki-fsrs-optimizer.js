@@ -204,16 +204,21 @@
     };
   }
 
+  var MIN_OPTIMIZE_SAMPLES = 100;
+  var RECOMMENDED_OPTIMIZE_SAMPLES = 1000;
+
   // Coordinate-descent optimizer over key FSRS-6 parameters with L2 regularization toward DEFAULT_W
   // Note: Local browser approximation (not official Rust fsrs-rs L-BFGS); export revlog.csv for fsrs-rs if desired.
   function optimizeFsrsWeights(reviewLogs, initialWeights, maxPasses) {
     var sequences = buildCardSequences(reviewLogs);
     var startW = migrateWeightsToFsrs6(initialWeights || DEFAULT_W).slice();
     var before = evaluateFsrsWeights(startW, sequences);
-    if (before.sampleCount < 10) {
+    if (before.sampleCount < MIN_OPTIMIZE_SAMPLES) {
       return {
         ok: false,
-        reason: '有效複習樣本數不足（目前僅 ' + before.sampleCount + ' 筆，至少需要 10 筆以上跨次複習紀錄才能優化）。',
+        reason: '有效跨次複習樣本數不足（目前僅 ' + before.sampleCount + ' 筆，至少需要 ' + MIN_OPTIMIZE_SAMPLES + ' 筆跨次複習紀錄才能執行 FSRS 參數優化）。',
+        lowSampleWarning: true,
+        warning: null,
         before: before,
         after: before,
         weights: startW
@@ -263,8 +268,14 @@
     }
 
     var after = evaluateFsrsWeights(curW, sequences);
+    var lowSampleWarning = before.sampleCount < RECOMMENDED_OPTIMIZE_SAMPLES;
+    var warning = lowSampleWarning
+      ? ('樣本數偏少（目前 ' + before.sampleCount + ' 筆，少於建議的 1,000 筆），結果可能不穩定；建議累積更多複習紀錄後再重新優化。')
+      : null;
     return {
       ok: true,
+      lowSampleWarning: lowSampleWarning,
+      warning: warning,
       before: before,
       after: after,
       weights: curW
@@ -516,6 +527,8 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       DEFAULT_W: DEFAULT_W,
+      MIN_OPTIMIZE_SAMPLES: MIN_OPTIMIZE_SAMPLES,
+      RECOMMENDED_OPTIMIZE_SAMPLES: RECOMMENDED_OPTIMIZE_SAMPLES,
       migrateWeightsToFsrs6: migrateWeightsToFsrs6,
       parseWeightsString: parseWeightsString,
       buildCardSequences: buildCardSequences,
@@ -532,6 +545,8 @@
   window.__ANKI_FSRS_GET_WEIGHTS__ = getActiveWeights;
   window.__ANKI_FSRS_OPTIMIZER__ = {
     DEFAULT_W: DEFAULT_W,
+    MIN_OPTIMIZE_SAMPLES: MIN_OPTIMIZE_SAMPLES,
+    RECOMMENDED_OPTIMIZE_SAMPLES: RECOMMENDED_OPTIMIZE_SAMPLES,
     migrateWeightsToFsrs6: migrateWeightsToFsrs6,
     getActiveWeights: getActiveWeights,
     saveCustomWeights: saveCustomWeights,
@@ -574,8 +589,8 @@
     var targetLogs = deck && deck.id
       ? allLogs.filter(function (l) { return l.deckId === deck.id; })
       : allLogs;
-    if (targetLogs.length < 10 && allLogs.length >= 10) {
-      targetLogs = allLogs; // Fall back to collection-wide revlogs when single deck has few logs
+    if (evaluateFsrsWeights(curWeights, buildCardSequences(targetLogs)).sampleCount < MIN_OPTIMIZE_SAMPLES && allLogs.length > targetLogs.length) {
+      targetLogs = allLogs; // Fall back to collection-wide revlogs when single deck has fewer than 100 samples
     }
     var seqs = buildCardSequences(targetLogs);
     var evalNow = evaluateFsrsWeights(curWeights, seqs);
@@ -601,8 +616,11 @@
           '</div>' +
           '<div id="fsrs-metrics" style="font-size:12px;color:' + c.muted + ';margin-bottom:10px;">' +
             (evalNow.sampleCount > 0
-              ? '目前評估：Log-Loss = <strong>' + evalNow.logLoss.toFixed(4) + '</strong> · RMSE (校準誤差) = <strong>' + (evalNow.rmse * 100).toFixed(2) + '%</strong>'
-              : '目前尚無足夠跨次複習樣本進行評估（累積至少 10 筆以上複習紀錄即可執行本機優化）。') +
+              ? '目前評估：Log-Loss = <strong>' + evalNow.logLoss.toFixed(4) + '</strong> · RMSE (校準誤差) = <strong>' + (evalNow.rmse * 100).toFixed(2) + '%</strong>' +
+                (evalNow.sampleCount < MIN_OPTIMIZE_SAMPLES
+                  ? '（樣本少於 100 筆，尚無法執行本機優化）'
+                  : (evalNow.sampleCount < RECOMMENDED_OPTIMIZE_SAMPLES ? '（⚠️ 少於 1,000 筆，優化結果可能不穩定）' : ''))
+              : '目前尚無足夠跨次複習樣本進行評估（累積至少 100 筆跨次複習樣本才能執行本機優化；建議 1,000 筆以上較穩定）。') +
           '</div>' +
           '<div style="display:flex;flex-wrap:wrap;gap:8px;">' +
             '<button type="button" id="fsrs-run-opt" style="padding:7px 14px;font-size:12px;font-weight:600;border-radius:5px;border:none;background:' + c.accent + ';color:#fff;cursor:pointer;">⚡ 依複習紀錄優化參數</button>' +
@@ -684,8 +702,11 @@
         return;
       }
       ta.value = res.weights.join(', ');
-      statusEl.style.color = '#10b981';
-      statusEl.textContent = '✅ 優化完成！Log-Loss：' + res.before.logLoss.toFixed(4) + ' → ' + res.after.logLoss.toFixed(4) + ' · RMSE：' + (res.before.rmse * 100).toFixed(2) + '% → ' + (res.after.rmse * 100).toFixed(2) + '%。請點擊「套用並儲存 21 權重」生效。';
+      statusEl.style.color = res.warning ? '#f59e0b' : '#10b981';
+      statusEl.textContent =
+        '✅ 優化完成！Log-Loss：' + res.before.logLoss.toFixed(4) + ' → ' + res.after.logLoss.toFixed(4) +
+        ' · RMSE：' + (res.before.rmse * 100).toFixed(2) + '% → ' + (res.after.rmse * 100).toFixed(2) +
+        '%。' + (res.warning ? (' ⚠️ ' + res.warning) : '') + ' 請點擊「套用並儲存 21 權重」生效。';
       metricsEl.innerHTML = '優化後評估：Log-Loss = <strong>' + res.after.logLoss.toFixed(4) + '</strong> · RMSE = <strong>' + (res.after.rmse * 100).toFixed(2) + '%</strong>（樣本數 ' + res.after.sampleCount + '）';
     };
 
