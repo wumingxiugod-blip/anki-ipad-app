@@ -12,9 +12,37 @@
     0.1542
   ];
 
-  // Safe parameter bounds per FSRS-6 specification (21 parameters)
+  var S_MIN = 0.001;
+  var S_MAX = 36500;
+  function clampS(s) {
+    return Math.max(S_MIN, Math.min(S_MAX, s));
+  }
+  function getDefaultNextDayStartsAt() {
+    if (typeof window !== 'undefined' && window.__ANKI_PREFS__ && window.__ANKI_PREFS__.nextDayStartsAt != null) {
+      return Number(window.__ANKI_PREFS__.nextDayStartsAt);
+    }
+    return 4;
+  }
+  function getStudyDayStartSec(nowMs, nextDayStartsAt) {
+    var ts = Number(nowMs) || Date.now();
+    var cutoffHour = Math.max(0, Math.min(23, Number(nextDayStartsAt != null ? nextDayStartsAt : 4)));
+    var d = new Date(ts);
+    var dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate(), cutoffHour, 0, 0, 0);
+    if (ts < dayStart.getTime()) {
+      dayStart.setDate(dayStart.getDate() - 1);
+    }
+    return Math.floor(dayStart.getTime() / 1000);
+  }
+  function getStudyDayDiff(curMs, prevMs, nextDayStartsAt) {
+    var curStart = getStudyDayStartSec(curMs, nextDayStartsAt);
+    var prevStart = getStudyDayStartSec(prevMs, nextDayStartsAt);
+    if (curStart <= prevStart) return 0;
+    return Math.max(0, Math.round((curStart - prevStart) / 86400));
+  }
+
+  // Safe parameter bounds per FSRS-6 specification (21 parameters, sMin=0.001)
   var BOUNDS = [
-    [0.01, 100], [0.01, 100], [0.01, 100], [0.01, 100],
+    [S_MIN, 100], [S_MIN, 100], [S_MIN, 100], [S_MIN, 100],
     [1.0, 10.0], [0.001, 4.0], [0.001, 4.0], [0.001, 0.75],
     [0.0, 4.5], [0.0, 0.8], [0.001, 3.5], [0.001, 5.0],
     [0.001, 0.25], [0.001, 0.9], [0.0, 4.0], [0.0, 1.0],
@@ -103,18 +131,21 @@
     return loadCustomWeights(deckId) || DEFAULT_W.slice();
   }
 
-  // Group reviewLogs into per-card chronological sequences of { rating (1..4), elapsedDays }
-  function buildCardSequences(reviewLogs) {
+  // Group reviewLogs into per-card chronological sequences of { rating (1..4), elapsedDays, sameStudyDay }
+  function buildCardSequences(reviewLogs, nextDayStartsAt) {
+    var cutoff = nextDayStartsAt != null ? Number(nextDayStartsAt) : getDefaultNextDayStartsAt();
     var byCard = new Map();
     (reviewLogs || []).forEach(function (log) {
       if (!log || !log.cardId || !log.rating || !log.reviewedAt) return;
       var r = Number(log.rating);
       if (r < 1 || r > 4) return;
+      var tsMs = Number(log.reviewedAt);
+      if (tsMs > 0 && tsMs < 1e11) tsMs = tsMs * 1000;
       var cid = String(log.cardId);
       if (!byCard.has(cid)) byCard.set(cid, []);
       byCard.get(cid).push({
         rating: r,
-        reviewedAt: Number(log.reviewedAt),
+        reviewedAt: tsMs,
         lastIvl: Number(log.lastIvl || 0)
       });
     });
@@ -125,8 +156,8 @@
       if (arr.length >= 2) {
         var steps = [];
         for (var i = 0; i < arr.length; i++) {
-          var elapsed = i === 0 ? 0 : Math.max(0.01, (arr[i].reviewedAt - arr[i - 1].reviewedAt) / 86400000);
-          steps.push({ rating: arr[i].rating, elapsedDays: elapsed });
+          var dayDiff = i === 0 ? 0 : getStudyDayDiff(arr[i].reviewedAt, arr[i - 1].reviewedAt, cutoff);
+          steps.push({ rating: arr[i].rating, elapsedDays: dayDiff, sameStudyDay: i > 0 && dayDiff === 0 });
         }
         sequences.push(steps);
       }
@@ -138,12 +169,14 @@
     var w = migrateWeightsToFsrs6(weights || DEFAULT_W);
     var df = fsrsDecayFactor(w);
     var clampD = function (d) { return Math.max(1, Math.min(10, d)); };
-    var initD = function (g) { return clampD(w[4] - Math.exp(w[5] * (g - 1)) + 1); };
-    var initS = function (g) { return Math.max(0.1, w[g - 1]); };
+    var rawInitD = function (g) { return w[4] - Math.exp(w[5] * (g - 1)) + 1; };
+    var initD = function (g) { return clampD(rawInitD(g)); };
+    var initS = function (g) { return clampS(w[g - 1]); };
 
     var totalLoss = 0;
     var count = 0;
     var bins = new Array(10).fill(0).map(function () { return { pred: 0, actual: 0, n: 0 }; });
+    var finalStates = [];
 
     for (var sIdx = 0; sIdx < sequences.length; sIdx++) {
       var seq = sequences[sIdx];
@@ -152,41 +185,50 @@
 
       for (var i = 1; i < seq.length; i++) {
         var step = seq[i];
-        var r = Math.pow(1 + df.factor * (step.elapsedDays / Math.max(0.1, s)), df.decay);
-        var p = Math.max(1e-6, Math.min(1 - 1e-6, r));
-        var y = step.rating === 1 ? 0 : 1;
-
-        totalLoss += -(y * Math.log(p) + (1 - y) * Math.log(1 - p));
-        count++;
-
-        var bIdx = Math.min(9, Math.floor(p * 10));
-        bins[bIdx].pred += p;
-        bins[bIdx].actual += y;
-        bins[bIdx].n++;
-
-        var d0 = initD(4);
+        var isSameDay = step.sameStudyDay != null ? Boolean(step.sameStudyDay) : (step.elapsedDays === 0);
+        var d0 = rawInitD(4); // D2: unclamped init_difficulty(4)
         var nextD = clampD(w[7] * d0 + (1 - w[7]) * (d - w[6] * (step.rating - 3) * ((10 - d) / 9)));
         var nextS;
-        if (step.elapsedDays < 1) {
-          var sinc = Math.exp(w[17] * (step.rating - 3 + w[18])) * Math.pow(Math.max(0.1, s), -w[19]);
-          if (step.rating >= 3) sinc = Math.max(1, sinc);
-          nextS = Math.max(0.1, s * sinc);
-        } else if (step.rating === 1) {
-          var rawForgetS1 = Math.max(0.1, w[11] * Math.pow(nextD, -w[12]) * (Math.pow(s + 1, w[13]) - 1) * Math.exp((1 - r) * w[14]));
-          nextS = Math.min(Math.max(0.1, s), rawForgetS1);
+        if (isSameDay) {
+          // D3 + D4 + D5b: same study day short-term stability
+          var sinc = Math.exp(w[17] * (step.rating - 3 + w[18])) * Math.pow(clampS(s), -(w[19] || 0));
+          if (step.rating >= 2) sinc = Math.max(1, sinc);
+          nextS = clampS(s * sinc);
         } else {
-          var hardPen = step.rating === 2 ? w[15] : 1;
-          var easyBon = step.rating === 4 ? w[16] : 1;
-          var mult = Math.exp(w[8]) * (11 - nextD) * Math.pow(s, -w[9]) * (Math.exp((1 - r) * w[10]) - 1) * hardPen * easyBon;
-          nextS = Math.max(0.1, s * (1 + mult));
+          var elapsed = Math.max(1, Number(step.elapsedDays) || 1);
+          var r = Math.pow(1 + df.factor * (elapsed / clampS(s)), df.decay);
+          var p = Math.max(1e-6, Math.min(1 - 1e-6, r));
+          var y = step.rating === 1 ? 0 : 1;
+
+          totalLoss += -(y * Math.log(p) + (1 - y) * Math.log(1 - p));
+          count++;
+
+          var bIdx = Math.min(9, Math.floor(p * 10));
+          bins[bIdx].pred += p;
+          bins[bIdx].actual += y;
+          bins[bIdx].n++;
+
+          if (step.rating === 1) {
+            // D1 (pre-review d) + D4 (S_MIN/S_MAX) + D5a (s / exp(w17*w18) cap)
+            var rawForgetS1 = clampS(w[11] * Math.pow(d, -w[12]) * (Math.pow(s + 1, w[13]) - 1) * Math.exp((1 - r) * w[14]));
+            var forgetCapS1 = s / Math.exp((w[17] || 0) * (w[18] || 0));
+            nextS = clampS(Math.min(rawForgetS1, forgetCapS1));
+          } else {
+            // D1 (pre-review d) + D4 (S_MIN/S_MAX)
+            var hardPen = step.rating === 2 ? w[15] : 1;
+            var easyBon = step.rating === 4 ? w[16] : 1;
+            var mult = Math.exp(w[8]) * (11 - d) * Math.pow(clampS(s), -w[9]) * (Math.exp((1 - r) * w[10]) - 1) * hardPen * easyBon;
+            nextS = clampS(s * (1 + mult));
+          }
         }
         d = nextD;
         s = nextS;
       }
+      finalStates.push({ s: s, d: d });
     }
 
     if (count === 0) {
-      return { logLoss: 0, rmse: 0, sampleCount: 0 };
+      return { logLoss: 0, rmse: 0, sampleCount: 0, finalStates: finalStates };
     }
 
     var sqErr = 0;
@@ -200,7 +242,8 @@
     return {
       logLoss: totalLoss / count,
       rmse: Math.sqrt(sqErr / count),
-      sampleCount: count
+      sampleCount: count,
+      finalStates: finalStates
     };
   }
 
@@ -288,14 +331,17 @@
     var df = fsrsDecayFactor(w);
     var ret = Math.max(0.7, Math.min(0.97, Number(desiredRetention) > 1 ? Number(desiredRetention) / 100 : (Number(desiredRetention) || 0.9)));
     var npd = Math.max(0, Math.min(500, Number(newPerDay) != null && !isNaN(Number(newPerDay)) ? Number(newPerDay) : 20));
-    var days = Math.max(14, Math.min(365, Number(horizonDays) || 90));
+    var days = Math.max(1, Math.min(365, Number(horizonDays) || 90));
     var maxIvl = Math.max(1, Number(maxInterval) || 36500);
     var clampD = function (d) { return Math.max(1, Math.min(10, d)); };
     var initD = clampD(w[4] - Math.exp(w[5] * 2) + 1);
-    var initS = Math.max(0.1, w[2]);
-    var d0 = clampD(w[4] - Math.exp(w[5] * 3) + 1);
+    var initS = clampS(w[2]);
+    var d0 = w[4] - Math.exp(w[5] * 3) + 1; // D2: unclamped init_difficulty(4) for mean reversion
+    var calcRawR = function (elapsed, s) {
+      return Math.pow(1 + df.factor * (Math.max(0, elapsed) / clampS(s)), df.decay);
+    };
     var calcR = function (elapsed, s) {
-      return Math.max(0.01, Math.min(0.999, Math.pow(1 + df.factor * (Math.max(0, elapsed) / Math.max(0.1, s)), df.decay)));
+      return Math.max(0.01, Math.min(0.999, calcRawR(elapsed, s)));
     };
     var nextIvl = function (s) {
       return Math.min(maxIvl, Math.max(1, Math.round((s / df.factor) * (Math.pow(ret, 1 / df.decay) - 1))));
@@ -305,16 +351,16 @@
     var dueBuckets = {};
     var survivingCohorts = []; // cohorts whose next dueDay >= days (final active state at horizon end)
 
-    function enqueueCohort(dueDay, count, s, d, lastDay) {
+    function enqueueCohort(dueDay, count, s, d, lastDay, outcome) {
       if (count <= 0.01) return;
       if (dueDay >= days) {
-        survivingCohorts.push({ count: count, s: s, d: d, lastDay: lastDay });
+        survivingCohorts.push({ count: count, s: s, d: d, lastDay: lastDay, outcome: outcome || 'init' });
         return;
       }
       var bucketDay = Math.max(0, Math.floor(dueDay));
       if (!dueBuckets[bucketDay]) dueBuckets[bucketDay] = new Map();
       // Quantize (s, d, lastDay) slightly to merge identical cohorts and keep simulation O(days)
-      var sBin = Math.round(Math.log(Math.max(0.1, s)) * 8);
+      var sBin = Math.round(Math.log(clampS(s)) * 8);
       var dBin = Math.round(d * 2);
       var key = sBin + ':' + dBin + ':' + lastDay;
       var map = dueBuckets[bucketDay];
@@ -334,11 +380,11 @@
       for (var ei = 0; ei < existingCards.length; ei++) {
         var ec = existingCards[ei];
         if (!ec) continue;
-        var es = Math.max(0.1, Number(ec.s) || initS);
+        var es = clampS(Number(ec.s) || initS);
         var ed = clampD(Number(ec.d) || initD);
         var dueIn = Number.isFinite(Number(ec.dueInDays)) ? Math.max(0, Math.round(Number(ec.dueInDays))) : nextIvl(es);
         var elap = Number.isFinite(Number(ec.elapsedDays)) ? Math.max(0, Number(ec.elapsedDays)) : 0;
-        enqueueCohort(dueIn, 1, es, ed, -Math.round(elap));
+        enqueueCohort(dueIn, 1, es, ed, -Math.round(elap), 'seed');
       }
     }
 
@@ -349,7 +395,7 @@
       var revToday = npd; // new cards introduced today (1 initial study step)
       if (npd > 0) {
         var firstIvl = nextIvl(initS);
-        enqueueCohort(day + firstIvl, npd, initS, initD, day);
+        enqueueCohort(day + firstIvl, npd, initS, initD, day, 'init');
       }
 
       var dueMap = dueBuckets[day];
@@ -357,25 +403,29 @@
       if (dueMap) {
         dueMap.forEach(function (b) {
           var elapsed = Math.max(1, day - b.lastDay);
-          var r = calcR(elapsed, b.s);
-          var passCount = b.count * r;
-          var failCount = b.count * (1 - r);
+          var r = calcRawR(elapsed, b.s);
+          var splitProb = Math.max(0.01, Math.min(0.999, r));
+          var passCount = b.count * splitProb;
+          var failCount = b.count * (1 - splitProb);
           // Reviewed cards + 1 relearning repetition for lapsed cards
           revToday += b.count + failCount;
 
           if (passCount > 0.01) {
+            // D1 (pre-review b.d) + D2 (unclamped d0) + D4 (S_MIN/S_MAX)
             var nextDPass = clampD(w[7] * d0 + (1 - w[7]) * b.d);
-            var mult = Math.exp(w[8]) * (11 - nextDPass) * Math.pow(Math.max(0.1, b.s), -w[9]) * (Math.exp((1 - r) * w[10]) - 1);
-            var nextSPass = Math.max(0.1, b.s * (1 + mult));
+            var mult = Math.exp(w[8]) * (11 - b.d) * Math.pow(clampS(b.s), -w[9]) * (Math.exp((1 - r) * w[10]) - 1);
+            var nextSPass = clampS(b.s * (1 + mult));
             var ivlP = nextIvl(nextSPass);
-            enqueueCohort(day + ivlP, passCount, nextSPass, nextDPass, day);
+            enqueueCohort(day + ivlP, passCount, nextSPass, nextDPass, day, 'pass');
           }
           if (failCount > 0.01) {
+            // D1 (pre-review b.d) + D2 (unclamped d0) + D4 (S_MIN/S_MAX) + D5a (b.s / exp(w17*w18) cap)
             var nextDFail = clampD(w[7] * d0 + (1 - w[7]) * (b.d + w[6] * 2 * ((10 - b.d) / 9)));
-            var rawFailS = Math.max(0.1, w[11] * Math.pow(nextDFail, -w[12]) * (Math.pow(b.s + 1, w[13]) - 1) * Math.exp((1 - r) * w[14]));
-            var nextSFail = Math.min(Math.max(0.1, b.s), rawFailS);
+            var rawFailS = clampS(w[11] * Math.pow(b.d, -w[12]) * (Math.pow(b.s + 1, w[13]) - 1) * Math.exp((1 - r) * w[14]));
+            var failCapS = b.s / Math.exp((w[17] || 0) * (w[18] || 0));
+            var nextSFail = clampS(Math.min(rawFailS, failCapS));
             var ivlF = nextIvl(nextSFail);
-            enqueueCohort(day + ivlF, failCount, nextSFail, nextDFail, day);
+            enqueueCohort(day + ivlF, failCount, nextSFail, nextDFail, day, 'fail');
           }
         });
       }
@@ -404,7 +454,8 @@
       totalReviews: totalRounded,
       expectedMemorized: expectedMemorized,
       reviewsPerMemorized: expectedMemorizedRaw > 0 ? Math.round((totalReviews / expectedMemorizedRaw) * 100) / 100 : 0,
-      dailyReviews: dailyReviews
+      dailyReviews: dailyReviews,
+      finalCohorts: survivingCohorts
     };
   }
 
@@ -448,16 +499,18 @@
   }
 
   // Replay review history under current FSRS-6 weights to reschedule existing review cards
-  function rescheduleCardsWithFsrs(cards, reviewLogs, weights, retention, maxInterval, nowSec) {
+  function rescheduleCardsWithFsrs(cards, reviewLogs, weights, retention, maxInterval, nowSec, nextDayStartsAt) {
     var w = migrateWeightsToFsrs6(weights || DEFAULT_W);
     var df = fsrsDecayFactor(w);
     var ret = Math.max(0.7, Math.min(0.97, Number(retention) || 0.9));
     var maxIvl = Math.max(1, Number(maxInterval) || 36500);
     var now = Number(nowSec) || Math.floor(Date.now() / 1000);
+    var cutoff = nextDayStartsAt != null ? Number(nextDayStartsAt) : getDefaultNextDayStartsAt();
 
     var clampD = function (d) { return Math.max(1, Math.min(10, d)); };
-    var initD = function (g) { return clampD(w[4] - Math.exp(w[5] * (g - 1)) + 1); };
-    var initS = function (g) { return Math.max(0.1, w[g - 1]); };
+    var rawInitD = function (g) { return w[4] - Math.exp(w[5] * (g - 1)) + 1; };
+    var initD = function (g) { return clampD(rawInitD(g)); };
+    var initS = function (g) { return clampS(w[g - 1]); };
     var nextIvl = function (s) {
       var ivl = (s / df.factor) * (Math.pow(ret, 1 / df.decay) - 1);
       return Math.min(maxIvl, Math.max(1, Math.round(ivl)));
@@ -473,40 +526,71 @@
 
     var updatedCards = [];
     var fsrsStateUpdates = {};
+    var changedDueCount = 0;
+    var maxDueDeltaDays = 0;
 
     (cards || []).forEach(function (cd) {
       if (!cd || cd.queue !== 2) return; // only reschedule active review cards
       var seq = logsByCard.get(String(cd.id));
       if (!seq || seq.length === 0) return;
-      seq.sort(function (a, b) { return Number(a.reviewedAt) - Number(b.reviewedAt); });
+      seq.sort(function (a, b) {
+        var ta = Number(a.reviewedAt); if (ta > 0 && ta < 1e11) ta *= 1000;
+        var tb = Number(b.reviewedAt); if (tb > 0 && tb < 1e11) tb *= 1000;
+        return ta - tb;
+      });
 
       var s = initS(seq[0].rating);
       var d = initD(seq[0].rating);
       for (var i = 1; i < seq.length; i++) {
-        var elapsed = Math.max(0.01, (Number(seq[i].reviewedAt) - Number(seq[i - 1].reviewedAt)) / 86400000);
-        var r = Math.pow(1 + df.factor * (elapsed / Math.max(0.1, s)), df.decay);
+        var prevMs = Number(seq[i - 1].reviewedAt);
+        if (prevMs > 0 && prevMs < 1e11) prevMs *= 1000;
+        var curMs = Number(seq[i].reviewedAt);
+        if (curMs > 0 && curMs < 1e11) curMs *= 1000;
+        var dayDiff = getStudyDayDiff(curMs, prevMs, cutoff);
         var g = Number(seq[i].rating);
-        var d0 = initD(4);
-        d = clampD(w[7] * d0 + (1 - w[7]) * (d - w[6] * (g - 3) * ((10 - d) / 9)));
-        if (elapsed < 1) {
-          var sinc = Math.exp(w[17] * (g - 3 + w[18])) * Math.pow(Math.max(0.1, s), -w[19]);
-          if (g >= 3) sinc = Math.max(1, sinc);
-          s = Math.max(0.1, s * sinc);
-        } else if (g === 1) {
-          var rawForgetS2 = Math.max(0.1, w[11] * Math.pow(d, -w[12]) * (Math.pow(s + 1, w[13]) - 1) * Math.exp((1 - r) * w[14]));
-          s = Math.min(Math.max(0.1, s), rawForgetS2);
+        var d0 = rawInitD(4); // D2: unclamped init_difficulty(4)
+        var nextD = clampD(w[7] * d0 + (1 - w[7]) * (d - w[6] * (g - 3) * ((10 - d) / 9)));
+        var nextS;
+        if (dayDiff === 0) {
+          // D3 + D4 + D5b: same study day short-term stability
+          var sinc = Math.exp(w[17] * (g - 3 + w[18])) * Math.pow(clampS(s), -(w[19] || 0));
+          if (g >= 2) sinc = Math.max(1, sinc);
+          nextS = clampS(s * sinc);
         } else {
-          var hardPen = g === 2 ? w[15] : 1;
-          var easyBon = g === 4 ? w[16] : 1;
-          var mult = Math.exp(w[8]) * (11 - d) * Math.pow(s, -w[9]) * (Math.exp((1 - r) * w[10]) - 1) * hardPen * easyBon;
-          s = Math.max(0.1, s * (1 + mult));
+          var r = Math.pow(1 + df.factor * (dayDiff / clampS(s)), df.decay);
+          if (g === 1) {
+            // D1 (pre-review d) + D4 (S_MIN/S_MAX) + D5a (s / exp(w17*w18) cap)
+            var rawForgetS2 = clampS(w[11] * Math.pow(d, -w[12]) * (Math.pow(s + 1, w[13]) - 1) * Math.exp((1 - r) * w[14]));
+            var forgetCapS2 = s / Math.exp((w[17] || 0) * (w[18] || 0));
+            nextS = clampS(Math.min(rawForgetS2, forgetCapS2));
+          } else {
+            // D1 (pre-review d) + D4 (S_MIN/S_MAX)
+            var hardPen = g === 2 ? w[15] : 1;
+            var easyBon = g === 4 ? w[16] : 1;
+            var mult = Math.exp(w[8]) * (11 - d) * Math.pow(clampS(s), -w[9]) * (Math.exp((1 - r) * w[10]) - 1) * hardPen * easyBon;
+            nextS = clampS(s * (1 + mult));
+          }
         }
+        d = nextD;
+        s = nextS;
       }
 
-      var lastReviewSec = Math.floor(Number(seq[seq.length - 1].reviewedAt) / 1000);
+      var lastMs = Number(seq[seq.length - 1].reviewedAt);
+      if (lastMs > 0 && lastMs < 1e11) lastMs *= 1000;
+      var lastReviewSec = Math.floor(lastMs / 1000);
+      var lastDayStartSec = getStudyDayStartSec(lastMs, cutoff);
       var newIvl = nextIvl(s);
-      var newDue = lastReviewSec + newIvl * 86400;
+      var newDue = lastDayStartSec + newIvl * 86400;
       var newFactor = Math.max(1300, Math.round((11 - d) * 250));
+
+      var oldDue = Number(cd.due || 0);
+      var deltaDays = oldDue > 0
+        ? Math.round(Math.abs(newDue - oldDue) / 86400)
+        : Math.abs(newIvl - Number(cd.ivl || 0));
+      if (deltaDays > 0) {
+        changedDueCount++;
+        if (deltaDays > maxDueDeltaDays) maxDueDeltaDays = deltaDays;
+      }
 
       fsrsStateUpdates[String(cd.id)] = { s: s, d: d, lastReview: lastReviewSec };
       updatedCards.push(Object.assign({}, cd, {
@@ -520,15 +604,24 @@
     return {
       updatedCards: updatedCards,
       fsrsStateUpdates: fsrsStateUpdates,
-      rescheduledCount: updatedCards.length
+      rescheduledCount: updatedCards.length,
+      summary: {
+        totalCards: updatedCards.length,
+        changedDueCount: changedDueCount,
+        maxDueDeltaDays: maxDueDeltaDays
+      }
     };
   }
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       DEFAULT_W: DEFAULT_W,
+      S_MIN: S_MIN,
+      S_MAX: S_MAX,
       MIN_OPTIMIZE_SAMPLES: MIN_OPTIMIZE_SAMPLES,
       RECOMMENDED_OPTIMIZE_SAMPLES: RECOMMENDED_OPTIMIZE_SAMPLES,
+      getStudyDayStartSec: getStudyDayStartSec,
+      getStudyDayDiff: getStudyDayDiff,
       migrateWeightsToFsrs6: migrateWeightsToFsrs6,
       parseWeightsString: parseWeightsString,
       buildCardSequences: buildCardSequences,
@@ -732,17 +825,27 @@
         var ret = Math.max(70, Math.min(97, Number(dOpt.fsrsRetention || (dOpt.desiredRetention ? dOpt.desiredRetention * 100 : 90)) || 90)) / 100;
         var maxIvl = Math.max(1, Number(dOpt.maxInterval) || 36500);
 
-        var plan = rescheduleCardsWithFsrs(scopeCards, allLogs, weightsToUse, ret, maxIvl);
+        var cutoffHour = dOpt.nextDayStartsAt != null ? Number(dOpt.nextDayStartsAt) : getDefaultNextDayStartsAt();
+        var plan = rescheduleCardsWithFsrs(scopeCards, allLogs, weightsToUse, ret, maxIvl, undefined, cutoffHour);
         if (plan.rescheduledCount === 0) {
           statusEl.style.color = '#f59e0b';
           statusEl.textContent = '⚠️ 目前範圍內沒有具複習紀錄的已複習卡片（queue=2）需要重新排程。';
           return;
         }
-        if (!window.confirm('即將依目前 21 項 FSRS-6 權重與 ' + Math.round(ret * 100) + '% 目標保留率，重新排程 ' + plan.rescheduledCount + ' 張複習卡片（執行前會建立本機自動備份）。確定繼續？')) {
+        var sum = plan.summary || { totalCards: plan.rescheduledCount, changedDueCount: 0, maxDueDeltaDays: 0 };
+        var confirmMsg =
+          '即將依目前 21 項 FSRS-6 權重與 ' + Math.round(ret * 100) + '% 目標保留率，重新排程 ' + plan.rescheduledCount + ' 張複習卡片：\n' +
+          '・到期日將變動的卡片：' + sum.changedDueCount + ' / ' + sum.totalCards + ' 張\n' +
+          '・單卡到期日最大變化：' + sum.maxDueDeltaDays + ' 天\n\n' +
+          '套用前將自動建立含完整複習紀錄（revlog）的本機快照備份。確定繼續？';
+        if (!window.confirm(confirmMsg)) {
           return;
         }
         if (typeof window.__ANKI_CREATE_AUTO_BACKUP__ === 'function') {
-          try { await window.__ANKI_CREATE_AUTO_BACKUP__('FSRS-6 重新排程前自動備份'); } catch (e) {}
+          var bk = await window.__ANKI_CREATE_AUTO_BACKUP__('FSRS-6 重新排程前自動備份（含 revlog）');
+          if (bk && bk.quotaExceeded) {
+            throw new Error('建立自動備份快照失敗（儲存空間不足），已中止重新排程以保護資料。');
+          }
         }
         saveCustomWeights(deckId, weightsToUse);
         await db.cards.bulkPut(plan.updatedCards);
@@ -751,7 +854,7 @@
         if (window.__ANKI_STORE__) window.__ANKI_STORE__.setFsrsState(fsrsMap);
         else try { localStorage.setItem('anki_ipad_fsrs_state_v1', JSON.stringify(fsrsMap)); } catch (e) {}
         statusEl.style.color = '#10b981';
-        statusEl.textContent = '✅ 已重新排程 ' + plan.rescheduledCount + ' 張卡片並更新 FSRS-6 穩定度／難度狀態！';
+        statusEl.textContent = '✅ 已重新排程 ' + plan.rescheduledCount + ' 張卡片（' + sum.changedDueCount + ' 張到期日變動，最大差 ' + sum.maxDueDeltaDays + ' 天）並更新 FSRS-6 穩定度／難度狀態！';
       } catch (err) {
         statusEl.style.color = '#ef4444';
         statusEl.textContent = '❌ 重新排程失敗：' + (err && err.message ? err.message : err);

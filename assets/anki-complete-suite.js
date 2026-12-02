@@ -71,6 +71,13 @@
     return Math.floor(dayStart.getTime() / 1000);
   }
 
+  function getStudyDayDiff(curMs, prevMs, nextDayStartsAt) {
+    var curStart = getStudyDayStartSec(curMs, nextDayStartsAt);
+    var prevStart = getStudyDayStartSec(prevMs, nextDayStartsAt);
+    if (curStart <= prevStart) return 0;
+    return Math.max(0, Math.round((curStart - prevStart) / 86400));
+  }
+
   function parseLearningStepsSec(stepsStr, fallbackSec) {
     var fb = Array.isArray(fallbackSec) && fallbackSec.length ? fallbackSec.slice() : [60, 600];
     var raw = String(stepsStr || '').trim();
@@ -208,18 +215,24 @@
     };
   }
 
+  var S_MIN = 0.001;
+  var S_MAX = 36500;
   function clampD(d) { return Math.max(1, Math.min(10, d)); }
+  function clampS(s) { return Math.max(S_MIN, Math.min(S_MAX, s)); }
   function resolveWArg(w) {
     if (Array.isArray(w) && (w.length === 21 || w.length === 19)) return migrateWeightsToFsrs6(w);
     return W;
   }
-  function initD(g, w) {
+  function rawInitD(g, w) {
     var wt = resolveWArg(w);
-    return clampD(wt[4] - Math.exp(wt[5] * (g - 1)) + 1);
+    return wt[4] - Math.exp(wt[5] * (g - 1)) + 1;
+  }
+  function initD(g, w) {
+    return clampD(rawInitD(g, w));
   }
   function initS(g, w) {
     var wt = resolveWArg(w);
-    return Math.max(0.1, wt[g - 1]);
+    return clampS(wt[g - 1]);
   }
   function retrievability(elapsedDays, s, w) {
     if (s <= 0) return 0;
@@ -233,7 +246,7 @@
   }
   function nextD(d, g, w) {
     var wt = resolveWArg(w);
-    var d0 = initD(4, wt);
+    var d0 = rawInitD(4, wt); // D2: unclamped init_difficulty(4) for mean reversion
     var delta = -wt[6] * (g - 3);
     var next = d + delta * ((10 - d) / 9);
     return clampD(wt[7] * d0 + (1 - wt[7]) * next);
@@ -243,20 +256,21 @@
     var hardPenalty = g === 2 ? wt[15] : 1;
     var easyBonus = g === 4 ? wt[16] : 1;
     var mult = Math.exp(wt[8]) * (11 - d) * Math.pow(s, -wt[9]) * (Math.exp((1 - r) * wt[10]) - 1) * hardPenalty * easyBonus;
-    return Math.max(0.1, s * (1 + mult));
+    return clampS(s * (1 + mult));
   }
   function nextForgetS(d, s, r, w) {
     var wt = resolveWArg(w);
-    var raw = Math.max(0.1, wt[11] * Math.pow(d, -wt[12]) * (Math.pow(s + 1, wt[13]) - 1) * Math.exp((1 - r) * wt[14]));
-    return Math.min(Math.max(0.1, s), raw);
+    var raw = clampS(wt[11] * Math.pow(d, -wt[12]) * (Math.pow(s + 1, wt[13]) - 1) * Math.exp((1 - r) * wt[14]));
+    var cap = s / Math.exp((wt[17] || 0) * (wt[18] || 0)); // D5a: enable_short_term=true upper cap
+    return clampS(Math.min(raw, cap));
   }
   // Official FSRS-6 same-day short-term stability update using W[17], W[18], W[19]
   // Note: when migrated from 19-param FSRS-5, W[19]=0 so Math.pow(s, 0) === 1.
   function nextShortTermS(s, g, w) {
     var wt = resolveWArg(w);
-    var sinc = Math.exp(wt[17] * (g - 3 + wt[18])) * Math.pow(Math.max(0.1, s), -(wt[19] || 0));
-    if (g >= 3 && (wt[19] || 0) > 0) sinc = Math.max(1, sinc);
-    return Math.max(0.1, s * sinc);
+    var sinc = Math.exp(wt[17] * (g - 3 + wt[18])) * Math.pow(clampS(s), -(wt[19] || 0));
+    if (g >= 2) sinc = Math.max(1, sinc); // D3: Hard/Good/Easy never decrease same-day S, regardless of w[19]
+    return clampS(s * sinc);
   }
 
   function defaultFmtDur(sec) {
@@ -323,16 +337,23 @@
         newS = initS(g, W);
         newD = initD(g, W);
       } else {
-        var elapsed = Math.max(0, (nowSec - (st.lastReview || nowSec)) / 86400);
-        if (elapsed < 1 && (isLearn || isRelearn || (nowSec - (st.lastReview || 0)) < 86400)) {
-          // Official FSRS-6 same-day short-term stability using W[17], W[18], W[19]
+        var hasLastRev = st.lastReview != null && Number(st.lastReview) > 0;
+        var lastRevMs = hasLastRev
+          ? (Number(st.lastReview) > 1e11 ? Number(st.lastReview) : Number(st.lastReview) * 1000)
+          : 0;
+        var studyDayDiff = hasLastRev
+          ? getStudyDayDiff(nowMs, lastRevMs, opts.nextDayStartsAt)
+          : Math.max(0, Number(card.ivl) || 0);
+        if (hasLastRev && studyDayDiff === 0) {
+          // D5b: Official FSRS-6 same-day short-term stability using study-day diff === 0 (with nextDayStartsAt)
           newD = nextD(st.d, g, W);
           newS = nextShortTermS(st.s, g, W);
         } else {
-          if (elapsed === 0 && card.ivl > 0) elapsed = card.ivl;
+          var elapsed = studyDayDiff > 0 ? studyDayDiff : Math.max(1, Number(card.ivl) || 1);
           var r = retrievability(elapsed, st.s, W);
+          // D1: newD and newS are computed independently from pre-review st.d
           newD = nextD(st.d, g, W);
-          newS = g === 1 ? nextForgetS(newD, st.s, r, W) : nextRecallS(newD, st.s, r, g, W);
+          newS = g === 1 ? nextForgetS(st.d, st.s, r, W) : nextRecallS(st.d, st.s, r, g, W);
         }
       }
 
@@ -1827,13 +1848,17 @@
   // Expose pure engines for automated Node testing & UI consumers
   var API = {
     DEFAULT_W: DEFAULT_W,
+    S_MIN: S_MIN,
+    S_MAX: S_MAX,
     migrateWeightsToFsrs6: migrateWeightsToFsrs6,
     fsrsDecayFactor: fsrsDecayFactor,
     getStudyDayStartSec: getStudyDayStartSec,
+    getStudyDayDiff: getStudyDayDiff,
     parseLearningStepsSec: parseLearningStepsSec,
     applyIntervalFuzz: applyIntervalFuzz,
     applyEasyDays: applyEasyDays,
     getDeckOptions: getDeckOptions,
+    rawInitD: rawInitD,
     initD: initD,
     initS: initS,
     retrievability: retrievability,

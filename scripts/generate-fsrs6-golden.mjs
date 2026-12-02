@@ -34,9 +34,13 @@ export function generateFsrs6GoldenData() {
     0.25
   ];
 
+  // FSRS-5 migrated weight vector (w[19] = 0, w[20] = 0.5) to verify D3 applies g>=2 max(sinc,1) regardless of w[19]
+  const zeroW19 = defaultW.slice(0, 19).concat([0.0, 0.5]);
+
   const algoShort = new FSRS6Algorithm(defaultW, true, FSRS6_MODEL_BOUNDS);
   const algoNoShort = new FSRS6Algorithm(defaultW, false, FSRS6_MODEL_BOUNDS);
   const algoCustom = new FSRS6Algorithm(customW, true, FSRS6_MODEL_BOUNDS);
+  const algoZeroW19 = new FSRS6Algorithm(zeroW19, true, FSRS6_MODEL_BOUNDS);
 
   const schedDefault90Short = fsrs(generatorParameters({
     w: defaultW,
@@ -70,8 +74,70 @@ export function generateFsrs6GoldenData() {
     enable_short_term: false
   }));
 
+  const schedCustom90Short = fsrs(generatorParameters({
+    w: customW,
+    request_retention: 0.9,
+    maximum_interval: 36500,
+    enable_fuzz: false,
+    enable_short_term: true
+  }));
+
+  // Helper: trace pure FSRS6Algorithm.next_state() across arbitrary (deltaDays, rating) sequences
+  function runAlgoTrace(algo, steps) {
+    let mem = null;
+    const out = [];
+    for (const step of steps) {
+      const next = algo.next_state(mem, step.deltaDays, step.rating);
+      out.push({
+        label: step.label,
+        deltaDays: step.deltaDays,
+        rating: step.rating,
+        stability: next.stability,
+        difficulty: next.difficulty,
+        nextInterval90: algo.next_interval(next.stability, 0.9)
+      });
+      mem = next;
+    }
+    return out;
+  }
+
+  // Repeated same-day Again path until stability reaches FSRS6_MODEL_BOUNDS.sMin (0.001) and stays clamped
+  const sMinPath = runAlgoTrace(algoShort, [
+    { label: 'init->Again', deltaDays: 0, rating: Rating.Again },
+    { label: 'sameDay#1->Again', deltaDays: 0, rating: Rating.Again },
+    { label: 'sameDay#2->Again', deltaDays: 0, rating: Rating.Again },
+    { label: 'sameDay#3->Again', deltaDays: 0, rating: Rating.Again },
+    { label: 'sameDay#4->Again', deltaDays: 0, rating: Rating.Again },
+    { label: 'sameDay#5->Again', deltaDays: 0, rating: Rating.Again },
+    { label: 'sameDay#6->Again', deltaDays: 0, rating: Rating.Again },
+    { label: 'sameDay#7->Again(hits S_MIN)', deltaDays: 0, rating: Rating.Again },
+    { label: 'sameDay#8->Again(stays S_MIN)', deltaDays: 0, rating: Rating.Again }
+  ]);
+
+  // Lapse (Again) states where raw next_forget_stability > s / exp(w[17]*w[18]) so the D5a cap actively binds
+  const againCapActive = [
+    { wKey: 'default', prevS: 0.212, prevD: 1.0, elapsedDays: 120 },
+    { wKey: 'default', prevS: 0.05, prevD: 1.5, elapsedDays: 30 }
+  ].map((c) => {
+    const r = algoShort.forgetting_curve(c.elapsedDays, c.prevS);
+    const rawForgetS = algoShort.next_forget_stability(c.prevD, c.prevS, r);
+    const stShort = algoShort.next_state({ stability: c.prevS, difficulty: c.prevD }, c.elapsedDays, Rating.Again);
+    const stNoShort = algoNoShort.next_state({ stability: c.prevS, difficulty: c.prevD }, c.elapsedDays, Rating.Again);
+    return {
+      ...c,
+      rating: Rating.Again,
+      retrievability: r,
+      rawForgetS,
+      shortTermCapS: c.prevS / Math.exp(defaultW[17] * defaultW[18]),
+      stabilityShortTermOn: stShort.stability,
+      stabilityShortTermOff: stNoShort.stability,
+      difficulty: stShort.difficulty
+    };
+  });
+
   // 1. Pure formula vectors directly from ts-fsrs FSRS6Algorithm
   const pureFormulas = {
+    modelBounds: { ...FSRS6_MODEL_BOUNDS },
     decayFactorDefault: algoShort.getDecayFactor(),
     decayFactorCustom: algoCustom.getDecayFactor(),
     forgettingCurve: [
@@ -148,7 +214,21 @@ export function generateFsrs6GoldenData() {
         stability: st.stability,
         difficulty: st.difficulty
       };
-    })
+    }),
+    sameDayShortTermZeroW19: RATINGS.map((g) => {
+      const initAgain = algoZeroW19.next_state(null, 0, Rating.Again);
+      const st = algoZeroW19.next_state(initAgain, 0, g);
+      return {
+        rating: g,
+        prevS: initAgain.stability,
+        prevD: initAgain.difficulty,
+        elapsedDays: 0,
+        stability: st.stability,
+        difficulty: st.difficulty
+      };
+    }),
+    againCapActive,
+    sMinPath
   };
 
   // 2. End-to-end scheduler trajectories from ts-fsrs fsrs().repeat() (enable_fuzz: false)
@@ -200,6 +280,39 @@ export function generateFsrs6GoldenData() {
       { label: 'new->Good', rating: Rating.Good, deltaMs: 0 },
       { label: '+10d->Hard', rating: Rating.Hard, deltaMs: 10 * 86400000 },
       { label: '+20d->Easy', rating: Rating.Easy, deltaMs: 20 * 86400000 }
+    ]),
+    customWeights90Short: runTrajectory(schedCustom90Short, [
+      { label: 'new->Good', rating: Rating.Good, deltaMs: 0 },
+      { label: '+10d->Hard', rating: Rating.Hard, deltaMs: 10 * 86400000 },
+      { label: '+20d->Easy', rating: Rating.Easy, deltaMs: 20 * 86400000 },
+      { label: '+45d->Again(lapse)', rating: Rating.Again, deltaMs: 45 * 86400000 },
+      { label: '+3d->Good(recover)', rating: Rating.Good, deltaMs: 3 * 86400000 }
+    ]),
+    // Direct multi-step FSRS6Algorithm (enable_short_term=true) traces for exact copy-by-copy replay
+    algoShortMixedLifecycle: runAlgoTrace(algoShort, [
+      { label: 'new->Again', deltaDays: 0, rating: Rating.Again },
+      { label: 'sameDay->Hard', deltaDays: 0, rating: Rating.Hard },
+      { label: 'sameDay->Good', deltaDays: 0, rating: Rating.Good },
+      { label: 'sameDay->Easy', deltaDays: 0, rating: Rating.Easy },
+      { label: '+5d->Hard', deltaDays: 5, rating: Rating.Hard },
+      { label: '+12d->Easy', deltaDays: 12, rating: Rating.Easy },
+      { label: '+40d->Again(lapse)', deltaDays: 40, rating: Rating.Again },
+      { label: 'sameDay->Again(relearn)', deltaDays: 0, rating: Rating.Again },
+      { label: '+1d->Good(recover)', deltaDays: 1, rating: Rating.Good }
+    ]),
+    algoCustomLifecycle: runAlgoTrace(algoCustom, [
+      { label: 'new->Good', deltaDays: 0, rating: Rating.Good },
+      { label: '+10d->Hard', deltaDays: 10, rating: Rating.Hard },
+      { label: '+20d->Easy', deltaDays: 20, rating: Rating.Easy },
+      { label: '+45d->Again(lapse)', deltaDays: 45, rating: Rating.Again },
+      { label: '+3d->Good(recover)', deltaDays: 3, rating: Rating.Good }
+    ]),
+    // Cold-card trajectory where +120d Again actively triggers D5a cap (raw 0.03792 > prevS 0.03485 > cap 0.03317)
+    algoAgainCapTrace: runAlgoTrace(algoShort, [
+      { label: 'new->Again', deltaDays: 0, rating: Rating.Again },
+      { label: 'sameDay#1->Again', deltaDays: 0, rating: Rating.Again },
+      { label: 'sameDay#2->Again', deltaDays: 0, rating: Rating.Again },
+      { label: '+120d->Again(D5a cap active)', deltaDays: 120, rating: Rating.Again }
     ])
   };
 
@@ -213,7 +326,8 @@ export function generateFsrs6GoldenData() {
       'App always enables intraday learning/relearning steps (deckOptions.learningSteps="1m 10m", relearningSteps="10m") and same-day short-term stability (W[17..19]), corresponding to ts-fsrs enable_short_term=true. App has no toggle for enable_short_term=false. Review-day (elapsed>=1d) trajectories are also compared against enable_short_term=false to isolate long-term S/D formulas.',
     weights: {
       default: defaultW,
-      custom: customW
+      custom: customW,
+      zeroW19
     },
     pureFormulas,
     trajectories

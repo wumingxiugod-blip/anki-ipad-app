@@ -7,8 +7,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 
-export const APP_VERSION = '25.0';
-export const CACHE_NAME = 'anki-ipad-v25';
+export const APP_VERSION = '27.0';
+export const CACHE_NAME = 'anki-ipad-v27';
 
 function walkRelativeFiles(absDir, relPrefix) {
   if (!fs.existsSync(absDir)) return [];

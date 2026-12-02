@@ -69,7 +69,8 @@ test('serves index.html, PNG PWA icons, deduplicated WASM, vendored offline libs
   assert.equal(swRes.status, 200);
   assert.match(swRes.headers.get('cache-control') || '', /no-cache/);
   const swText = await swRes.text();
-  assert.match(swText, /anki-ipad-v25/);
+  assert.match(swText, /anki-ipad-v27/);
+  assert.doesNotMatch(swText, /PROJECT_STATE\.md/);
 
   const buildMetaRes = await fetch(`${baseUrl}/assets/anki-build-meta.js`);
   assert.equal(buildMetaRes.status, 200);
@@ -79,6 +80,8 @@ test('serves index.html, PNG PWA icons, deduplicated WASM, vendored offline libs
   assert.equal(phase5Res.status, 200);
   const editorV33Res = await fetch(`${baseUrl}/assets/anki-editor-v33.js`);
   assert.equal(editorV33Res.status, 200);
+  const noteTypesV32Res = await fetch(`${baseUrl}/assets/anki-notetypes-v32.js`);
+  assert.equal(noteTypesV32Res.status, 200);
 
   // Phase 5: index.html viewport must not lock zoom
   assert.doesNotMatch(homeBody, /maximum-scale|user-scalable\s*=\s*no/i);
@@ -92,6 +95,9 @@ test('serves index.html, PNG PWA icons, deduplicated WASM, vendored offline libs
 
   const secretPkg = await fetch(`${baseUrl}/package.json`);
   assert.equal(secretPkg.status, 404);
+
+  const secretStateDoc = await fetch(`${baseUrl}/PROJECT_STATE.md`);
+  assert.equal(secretStateDoc.status, 404);
 
   const missingAsset = await fetch(`${baseUrl}/assets/does-not-exist.js`);
   assert.equal(missingAsset.status, 404);

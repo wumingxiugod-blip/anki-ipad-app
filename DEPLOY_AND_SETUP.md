@@ -1,4 +1,4 @@
-# Anki for iPad Web (非官方 PWA v25) — 部署、iPad 安裝與同步設定指南
+# Anki for iPad Web (非官方 PWA v27) — 部署、iPad 安裝與同步設定指南
 
 > **重要聲明**：本專案為非官方 Anki 相容 PWA 複刻版，與 Anki / AnkiMobile / AnkiWeb 無隸屬關係。瀏覽器本機儲存（IndexedDB / localStorage）非永久保證，請務必定期備份或啟用 Google Drive 個人同步。
 
@@ -16,7 +16,7 @@ Service Worker 與 iPad「加入主畫面」皆要求網站透過 **HTTPS** 提�
 ## 2. iPad / iPhone 安裝至主畫面
 
 1. 使用 **Safari** 開啟已部署的 HTTPS 網址。
-2. 等待首次載入完成（Service Worker `anki-ipad-v25` 會自動將核心程式、完整 20 個 KaTeX 數學字型與 SQLite WASM 預快取至本機）。
+2. 等待首次載入完成（Service Worker `anki-ipad-v27` 會自動將核心程式、完整 20 個 KaTeX 數學字型與 SQLite WASM 預快取至本機）。
 3. 點擊 Safari 工具列的 **分享按鈕** → 捲動並點選 **「加入主畫面」**。
 4. 從主畫面啟動後即為全螢幕 `standalone` 模式，開啟飛航模式亦可正常複習與使用 FSRS-6 排程。
 
@@ -47,6 +47,26 @@ Service Worker 與 iPad「加入主畫面」皆要求網站透過 **HTTPS** 提�
   - `Ai()` 媒體引用掃描補齊 `<audio>`／`<video>`／`<source>`／CSS `url()`／底線開頭（`_`）媒體檔。
   - 貼上帶遠端 `<img src="https://...">` 的內容時，若 CORS 允許則嘗試 `fetch` 轉存為本機媒體；失敗則保留標籤並提示「離線時看不到這張圖」。
   - 無透明度的 PNG 截圖或圖表，若轉 JPEG 省不到約 30% 容量，則保留 PNG 以避免小字出現壓縮雜訊。
+
+## 5.5 版本說明（v26 — FSRS-6 排程公式對齊官方基準）
+
+- **修正內容**：v26 將 App 內所有 FSRS-6 演算法副本（即時排程器、本機參數優化器、未來負載模擬器／CMRR、以及「依複習紀錄重新排程」）全面對齊官方 `ts-fsrs@6.0.1`（FSRS-6 21 參數，`enable_short_term = true`）：
+  1. **成功與遺忘穩定度改用複習前難度 `D`**（修正過去誤用更新後 `nextD` 導致按 Hard 間隔偏短、按 Easy 間隔偏長、按 Again 穩定度偏低的偏差）。
+  2. **難度均值回歸目標 `init_difficulty(4)` 不再提前截斷**（對使用自訂權重且 `w[7]` 較高的使用者影響最明顯）。
+  3. **同日複習短期間隔公式**：按 Hard／Good／Easy（`g ≥ 2`）一律保證不降低同日穩定度（不論 `w[19]` 為何）；穩定度下限對齊官方 `S_MIN = 0.001`（上限 `S_MAX = 36500`）。
+  4. **遺忘（Again）後穩定度上限**改為 `S / exp(w17·w18)`，與官方 `enable_short_term = true` 一致。
+  5. **同日複習判定**改採學習日換日邏輯（`nextDayStartsAt`，預設凌晨 4 點）：跨 4 點換日前後的複習算不同日、23:00 與隔天 01:00 算同一個學習日。
+- **對既有卡片的影響與建議**：
+  - 升級至 v26 **不會**自動重算既有卡片的記憶狀態或到期日；所有新複習將即時套用修正後公式。
+  - **若你先前曾在 v25 或更早版本執行過 FSRS 參數優化**，因舊版評估器受上述公式差異影響，**建議於 v26 開啟「FSRS-6 參數優化器」重新優化一次權重**。
+  - 若希望依既有 `revlog` 以修正後的公式重新計算既有複習卡的穩定度與到期日，可手動點擊優化器內的「🔄 依目前權重重新排程現有卡片」（套用前會先顯示到期日變動張數與最大天數差摘要，並自動建立含 `revlog` 的本機快照備份）。
+
+## 5.6 版本說明（v27 — Order C 筆記類型與模板管理）
+
+- **C1 欄位管理**：支援調整欄位順序、設定排序欄位（`sortf`）與官方 Anki 欄位屬性（`font`、`size`、`plainText`、`collapsed`、`description`、`excludeFromSearch`、`sticky`、`rtl`）。重排或變更欄位時會先建立本機快照，並於單一交易內同步更新該筆記類型下所有筆記的 `flds` 與 `sfld`，支援單一步驟完整 Undo／Redo。
+- **C2 模板即時預覽**：卡片模板編輯器直接呼叫與複習畫面相同的核心渲染函式（`window.__ANKI_RENDER_CARD__`），即時預覽正面／背面，完整支援 Cloze、`{{type:}}`、`{{#欄位}}`／`{{^欄位}}`、`{{FrontSide}}`，並可切換範例資料或任意現有筆記。
+- **C3 內建 `Basic (optional reversed card)`**：內建官方 3 欄位（`Front`、`Back`、`Add Reverse`）與 2 張條件模板，`Add Reverse` 空白只產生 1 張卡、填入後產生 2 張卡，且 `.apkg` 匯出入維持相同結構。
+- **待核准 R2 補丁**：`.apkg`／`.colpkg` 匯出與匯入之擴充欄位屬性與 `sortf` 保留（目前本機與 JSON 完整備份已完整保留），以及 `{{hint:}}`／`{{tts}}` 核心渲染器修補，詳見 `PROJECT_STATE.md`。
 
 ---
 

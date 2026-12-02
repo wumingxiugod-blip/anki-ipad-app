@@ -51,9 +51,38 @@
       0.12,
       0.08,
       0.25
+    ],
+    "zeroW19": [
+      0.212,
+      1.2931,
+      2.3065,
+      8.2956,
+      6.4133,
+      0.8334,
+      3.0194,
+      0.001,
+      1.8722,
+      0.1666,
+      0.796,
+      1.4835,
+      0.0614,
+      0.2629,
+      1.6483,
+      0.6014,
+      1.8729,
+      0.5425,
+      0.0912,
+      0,
+      0.5
     ]
   },
   "pureFormulas": {
+    "modelBounds": {
+      "sMin": 0.001,
+      "sMax": 36500,
+      "dMin": 1,
+      "dMax": 10
+    },
     "decayFactorDefault": {
       "decay": -0.1542,
       "factor": 0.98034649
@@ -305,6 +334,142 @@
         "stability": 0.42437996,
         "difficulty": 5.20002037
       }
+    ],
+    "sameDayShortTermZeroW19": [
+      {
+        "rating": 1,
+        "prevS": 0.212,
+        "prevD": 6.4133,
+        "elapsedDays": 0,
+        "stability": 0.07526854,
+        "difficulty": 8.80630447
+      },
+      {
+        "rating": 2,
+        "prevS": 0.212,
+        "prevD": 6.4133,
+        "elapsedDays": 0,
+        "stability": 0.212,
+        "difficulty": 7.60420977
+      },
+      {
+        "rating": 3,
+        "prevS": 0.212,
+        "prevD": 6.4133,
+        "elapsedDays": 0,
+        "stability": 0.22275272,
+        "difficulty": 6.40211507
+      },
+      {
+        "rating": 4,
+        "prevS": 0.212,
+        "prevD": 6.4133,
+        "elapsedDays": 0,
+        "stability": 0.383202,
+        "difficulty": 5.20002037
+      }
+    ],
+    "againCapActive": [
+      {
+        "wKey": "default",
+        "prevS": 0.212,
+        "prevD": 1,
+        "elapsedDays": 120,
+        "rating": 1,
+        "retrievability": 0.37732878,
+        "rawForgetS": 0.21466156,
+        "shortTermCapS": 0.20176633585888237,
+        "stabilityShortTermOn": 0.20176634,
+        "stabilityShortTermOff": 0.212,
+        "difficulty": 7.02698957
+      },
+      {
+        "wKey": "default",
+        "prevS": 0.05,
+        "prevD": 1.5,
+        "elapsedDays": 30,
+        "rating": 1,
+        "retrievability": 0.37395952,
+        "rawForgetS": 0.05242474,
+        "shortTermCapS": 0.04758639996671754,
+        "stabilityShortTermOn": 0.0475864,
+        "stabilityShortTermOff": 0.05,
+        "difficulty": 7.19133617
+      }
+    ],
+    "sMinPath": [
+      {
+        "label": "init->Again",
+        "deltaDays": 0,
+        "rating": 1,
+        "stability": 0.212,
+        "difficulty": 6.4133,
+        "nextInterval90": 1
+      },
+      {
+        "label": "sameDay#1->Again",
+        "deltaDays": 0,
+        "rating": 1,
+        "stability": 0.08335672,
+        "difficulty": 8.80630447,
+        "nextInterval90": 1
+      },
+      {
+        "label": "sameDay#2->Again",
+        "deltaDays": 0,
+        "rating": 1,
+        "stability": 0.03485141,
+        "difficulty": 9.59286876,
+        "nextInterval90": 1
+      },
+      {
+        "label": "sameDay#3->Again",
+        "deltaDays": 0,
+        "rating": 1,
+        "stability": 0.01543192,
+        "difficulty": 9.85140709,
+        "nextInterval90": 1
+      },
+      {
+        "label": "sameDay#4->Again",
+        "deltaDays": 0,
+        "rating": 1,
+        "stability": 0.00720941,
+        "difficulty": 9.93638689,
+        "nextInterval90": 1
+      },
+      {
+        "label": "sameDay#5->Again",
+        "deltaDays": 0,
+        "rating": 1,
+        "stability": 0.00354101,
+        "difficulty": 9.96431917,
+        "nextInterval90": 1
+      },
+      {
+        "label": "sameDay#6->Again",
+        "deltaDays": 0,
+        "rating": 1,
+        "stability": 0.00182252,
+        "difficulty": 9.97350032,
+        "nextInterval90": 1
+      },
+      {
+        "label": "sameDay#7->Again(hits S_MIN)",
+        "deltaDays": 0,
+        "rating": 1,
+        "stability": 0.001,
+        "difficulty": 9.97651811,
+        "nextInterval90": 1
+      },
+      {
+        "label": "sameDay#8->Again(stays S_MIN)",
+        "deltaDays": 0,
+        "rating": 1,
+        "stability": 0.001,
+        "difficulty": 9.97751004,
+        "nextInterval90": 1
+      }
     ]
   },
   "trajectories": {
@@ -484,6 +649,208 @@
         "stability": 97.40906788,
         "difficulty": 1.8386915,
         "dueIso": "2026-05-08T12:00:00.000Z"
+      }
+    ],
+    "customWeights90Short": [
+      {
+        "label": "new->Good",
+        "rating": 3,
+        "deltaDays": 0,
+        "scheduledDays": 0,
+        "state": 1,
+        "stability": 2.8,
+        "difficulty": 3.04117875,
+        "dueIso": "2026-01-01T12:10:00.000Z"
+      },
+      {
+        "label": "+10d->Hard",
+        "rating": 2,
+        "deltaDays": 10,
+        "scheduledDays": 0,
+        "state": 1,
+        "stability": 17.8848034,
+        "difficulty": 4.13557592,
+        "dueIso": "2026-01-11T12:05:30.000Z"
+      },
+      {
+        "label": "+20d->Easy",
+        "rating": 4,
+        "deltaDays": 20,
+        "scheduledDays": 97,
+        "state": 2,
+        "stability": 97.40906788,
+        "difficulty": 1.8386915,
+        "dueIso": "2026-05-08T12:00:00.000Z"
+      },
+      {
+        "label": "+45d->Again(lapse)",
+        "rating": 1,
+        "deltaDays": 45,
+        "scheduledDays": 0,
+        "state": 3,
+        "stability": 4.31245516,
+        "difficulty": 5.4578721,
+        "dueIso": "2026-03-17T12:10:00.000Z"
+      },
+      {
+        "label": "+3d->Good(recover)",
+        "rating": 3,
+        "deltaDays": 3,
+        "scheduledDays": 11,
+        "state": 2,
+        "stability": 11.2504739,
+        "difficulty": 4.49317906,
+        "dueIso": "2026-03-31T12:00:00.000Z"
+      }
+    ],
+    "algoShortMixedLifecycle": [
+      {
+        "label": "new->Again",
+        "deltaDays": 0,
+        "rating": 1,
+        "stability": 0.212,
+        "difficulty": 6.4133,
+        "nextInterval90": 1
+      },
+      {
+        "label": "sameDay->Hard",
+        "deltaDays": 0,
+        "rating": 2,
+        "stability": 0.212,
+        "difficulty": 7.60420977,
+        "nextInterval90": 1
+      },
+      {
+        "label": "sameDay->Good",
+        "deltaDays": 0,
+        "rating": 3,
+        "stability": 0.24668919,
+        "difficulty": 7.59183393,
+        "nextInterval90": 1
+      },
+      {
+        "label": "sameDay->Easy",
+        "deltaDays": 0,
+        "rating": 4,
+        "stability": 0.48892084,
+        "difficulty": 6.77236542,
+        "nextInterval90": 1
+      },
+      {
+        "label": "+5d->Hard",
+        "deltaDays": 5,
+        "rating": 2,
+        "stability": 3.0315349,
+        "difficulty": 7.84257413,
+        "nextInterval90": 3
+      },
+      {
+        "label": "+12d->Easy",
+        "deltaDays": 12,
+        "rating": 4,
+        "stability": 21.2904355,
+        "difficulty": 7.10689131,
+        "nextInterval90": 21
+      },
+      {
+        "label": "+40d->Again(lapse)",
+        "deltaDays": 40,
+        "rating": 1,
+        "stability": 2.12036259,
+        "difficulty": 9.03428322,
+        "nextInterval90": 2
+      },
+      {
+        "label": "sameDay->Again(relearn)",
+        "deltaDays": 0,
+        "rating": 1,
+        "stability": 0.71648976,
+        "difficulty": 9.66780383,
+        "nextInterval90": 1
+      },
+      {
+        "label": "+1d->Good(recover)",
+        "deltaDays": 1,
+        "rating": 3,
+        "stability": 1.39995478,
+        "difficulty": 9.6533644,
+        "nextInterval90": 1
+      }
+    ],
+    "algoCustomLifecycle": [
+      {
+        "label": "new->Good",
+        "deltaDays": 0,
+        "rating": 3,
+        "stability": 2.8,
+        "difficulty": 3.04117875,
+        "nextInterval90": 3
+      },
+      {
+        "label": "+10d->Hard",
+        "deltaDays": 10,
+        "rating": 2,
+        "stability": 17.8848034,
+        "difficulty": 4.13557592,
+        "nextInterval90": 18
+      },
+      {
+        "label": "+20d->Easy",
+        "deltaDays": 20,
+        "rating": 4,
+        "stability": 97.40906788,
+        "difficulty": 1.8386915,
+        "nextInterval90": 97
+      },
+      {
+        "label": "+45d->Again(lapse)",
+        "deltaDays": 45,
+        "rating": 1,
+        "stability": 4.31245516,
+        "difficulty": 5.4578721,
+        "nextInterval90": 4
+      },
+      {
+        "label": "+3d->Good(recover)",
+        "deltaDays": 3,
+        "rating": 3,
+        "stability": 11.2504739,
+        "difficulty": 4.49317906,
+        "nextInterval90": 11
+      }
+    ],
+    "algoAgainCapTrace": [
+      {
+        "label": "new->Again",
+        "deltaDays": 0,
+        "rating": 1,
+        "stability": 0.212,
+        "difficulty": 6.4133,
+        "nextInterval90": 1
+      },
+      {
+        "label": "sameDay#1->Again",
+        "deltaDays": 0,
+        "rating": 1,
+        "stability": 0.08335672,
+        "difficulty": 8.80630447,
+        "nextInterval90": 1
+      },
+      {
+        "label": "sameDay#2->Again",
+        "deltaDays": 0,
+        "rating": 1,
+        "stability": 0.03485141,
+        "difficulty": 9.59286876,
+        "nextInterval90": 1
+      },
+      {
+        "label": "+120d->Again(D5a cap active)",
+        "deltaDays": 120,
+        "rating": 1,
+        "stability": 0.03316906,
+        "difficulty": 9.85140709,
+        "nextInterval90": 1
       }
     ]
   }

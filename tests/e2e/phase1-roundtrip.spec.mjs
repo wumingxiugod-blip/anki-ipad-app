@@ -361,7 +361,7 @@ async function run() {
     assert.deepEqual(roundTripRes.selNotesGuids, ['guid_e2e_spaced_001'], 'Selected-note .apkg must only export chosen note');
     assert.match(roundTripRes.badZipMsg, /檔案格式無效/);
     assert.equal(roundTripRes.mediaSnapFound, true, 'Deck deletion must create with-media auto-snapshot');
-    console.log('  ✔ [E2E 1/4] Phase 1 APKG Round-trip + P4 Spaced/Encoded/Entity Media + Selected-Notes Export + Non-ZIP Guard + Pre-Delete Media Snapshot + Rule 5 Zero Blob Leak');
+    console.log('  ✔ [E2E 1/5] Phase 1 APKG Round-trip + P4 Spaced/Encoded/Entity Media + Selected-Notes Export + Non-ZIP Guard + Pre-Delete Media Snapshot + Rule 5 Zero Blob Leak');
 
     // -----------------------------------------------------------------------
     // 2. Q1 Filtered Deck Equivalence Test (Normal vs Filtered Deck import must
@@ -432,7 +432,7 @@ async function run() {
     assert.equal(c8.did, p1Res.lostDeckId, 'Card with missing odid & did must be placed in 匯入的遺失卡片');
     assert.equal(c8.queue, 2);
     assert.equal(c8.due, q1Pair.colCrt + 120 * 86400);
-    console.log('  ✔ [E2E 2/4] P1 & Q1 6-State Normal vs Filtered Deck Equivalence (new/review/intraday learn/intraday relearn/interday relearn/suspended) + Missing odid Fallback + Missing odid&did -> 匯入的遺失卡片');
+    console.log('  ✔ [E2E 2/5] P1 & Q1 6-State Normal vs Filtered Deck Equivalence (new/review/intraday learn/intraday relearn/interday relearn/suspended) + Missing odid Fallback + Missing odid&did -> 匯入的遺失卡片');
 
     // -----------------------------------------------------------------------
     // 3. Phase 5 Real-Browser Checks (viewport, 16px input, 100dvh, touch-action,
@@ -604,7 +604,7 @@ async function run() {
     assert.deepEqual(q4Res.cornerPixel, [255, 255, 255, 255], 'Q4 PNG must have opaque white background');
     assert.equal(q4Res.hasDarkStroke, true, 'Q4 white-ink stroke must map to dark legible ink on white PNG');
     assert.equal(q4Res.revertedExact, true, 'Q4 clicking Undo on toast must restore note via Undo stack');
-    console.log('  ✔ [E2E 3/4] Phase 5 iPad + Q4/Q6 (viewport, 16px input, touch-action, debounced aria-label, Apple Pencil scratchpad, opaque white PNG + dark stroke + Undo restore)');
+    console.log('  ✔ [E2E 3/5] Phase 5 iPad + Q4/Q6 (viewport, 16px input, touch-action, debounced aria-label, Apple Pencil scratchpad, opaque white PNG + dark stroke + Undo restore)');
 
     // -----------------------------------------------------------------------
     // 4. Order B (3.3) Real-Browser Checks: Image Resize/Compression (1600px JPEG
@@ -707,9 +707,295 @@ async function run() {
 
     assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join('; ')}`);
     assert.equal(consoleErrors.length, 0, `Unexpected console errors: ${consoleErrors.join('; ')}`);
-    console.log('  ✔ [E2E 4/4] Order B (3.3) Card Editor (2200x1400 opaque PNG -> 1600px JPEG 0.85, alpha PNG preserved, live rich toolbar sup/sub/list/color/link/table, live Tag Autocomplete)');
+    console.log('  ✔ [E2E 4/5] Order B (3.3) Card Editor (2200x1400 opaque PNG -> 1600px JPEG 0.85, alpha PNG preserved, live rich toolbar sup/sub/list/color/link/table, live Tag Autocomplete)');
 
-    console.log('✅ E2E passed: Round-trip, Q1 6-state Filtered Deck Equivalence + Lost Deck, Q4 White-bg PNG + Undo, Rule 5 zero media blob leak, Phase 5 iPad, and Order B (3.3) Editor.');
+    // -----------------------------------------------------------------------
+    // 5. Order C (3.2) Real-Browser Checks:
+    //    - C1 Field Manager UI: reorder, sortf, font/size/plainText/collapsed/description/excludeFromSearch
+    //      + pre-snapshot + single tx + real Undo/Redo
+    //    - C2 Template Editor Live Preview via production window.__ANKI_RENDER_CARD__
+    //      (Cloze, {{type:}}, {{#...}}/{{^...}}, {{FrontSide}}, sample vs existing note)
+    //    - C3 Built-in "Basic (optional reversed card)" 1-card vs 2-card + .apkg & JSON round-trip
+    // -----------------------------------------------------------------------
+    const orderCRes = await page.evaluate(async () => {
+      const db = window.__ANKI_DB__;
+      const nt = window.__ANKI_NOTETYPES_V32__;
+      await db.decks.clear(); await db.models.clear(); await db.notes.clear();
+      await db.cards.clear(); await db.reviewLogs.clear(); await db.media.clear();
+
+      const now = Date.now();
+      const nowSec = Math.floor(now / 1000);
+      const deckId = now;
+      await db.decks.put({ id: deckId, name: 'OrderC測試牌組', description: '', createdAt: nowSec });
+
+      // Seed custom note type + Cloze model + built-in Basic (optional reversed card)
+      const customMid = now + 10;
+      await db.models.put({
+        id: customMid,
+        name: 'C1自訂筆記類型',
+        type: 0,
+        sortf: 0,
+        flds: [
+          { name: 'Term', ord: 0, sticky: false, rtl: false, font: 'Liberation Sans', size: 20, plainText: false, collapsed: false, description: '', excludeFromSearch: false, media: [] },
+          { name: 'Meaning', ord: 1, sticky: false, rtl: false, font: 'Liberation Sans', size: 20, plainText: false, collapsed: false, description: '', excludeFromSearch: false, media: [] },
+          { name: 'Note', ord: 2, sticky: false, rtl: false, font: 'Liberation Sans', size: 20, plainText: false, collapsed: false, description: '', excludeFromSearch: false, media: [] }
+        ],
+        tmpls: [
+          {
+            name: 'Card 1',
+            ord: 0,
+            qfmt: '{{Term}}<br>{{type:Meaning}}{{#Note}}<div class="has-note">{{Note}}</div>{{/Note}}{{^Note}}<div class="no-note">無備註</div>{{/Note}}',
+            afmt: '{{FrontSide}}<hr id=answer>{{Meaning}}'
+          }
+        ],
+        css: '.card { font-size: 20px; }'
+      });
+
+      const clozeMid = now + 20;
+      await db.models.put({
+        id: clozeMid,
+        name: 'C2克漏字',
+        type: 1,
+        sortf: 0,
+        flds: [{ name: 'Text', ord: 0 }, { name: 'Extra', ord: 1 }],
+        tmpls: [{ name: 'Cloze', ord: 0, qfmt: '{{cloze:Text}}', afmt: '{{cloze:Text}}<br>{{Extra}}' }],
+        css: '.card { font-size: 20px; }'
+      });
+
+      const optModel = await nt.ensureBuiltInOptionalReversedModel(db);
+
+      // Add a note for customMid (to test C1 reorder + C2 existing-note live preview)
+      await db.notes.put({
+        id: now + 100,
+        mid: customMid,
+        guid: 'guid_c1_note_1',
+        mod: nowSec,
+        tags: ['orderC'],
+        flds: ['Photosynthesis', '光合作用', '植物葉綠體'],
+        sfld: 'Photosynthesis'
+      });
+      await db.cards.put({
+        id: now + 101,
+        nid: now + 100,
+        did: deckId,
+        ord: 0,
+        mod: nowSec,
+        type: 0,
+        queue: 0,
+        due: 1,
+        ivl: 0,
+        factor: 2500,
+        reps: 0,
+        lapses: 0,
+        left: 0,
+        flags: 0
+      });
+
+      // C1: Open real Field Manager UI -> move Meaning (idx 1) UP to idx 0, set sortf = 1 (Term),
+      // set Georgia 24px, plainText, collapsed, description, excludeFromSearch -> click Save
+      const snapsBefore = (await window.__ANKI_LIST_AUTO_BACKUPS__()).length;
+      await nt.openFieldsManagerDialog(customMid);
+      await new Promise((r) => setTimeout(r, 80));
+
+      // Select field index 1 (Meaning) and move UP to index 0
+      document.querySelector('#anki-fields-mgr-dlg [data-fld-idx="1"]').click();
+      document.querySelector('#anki-fields-mgr-dlg #fm-up').click();
+      // Configure index 0 (Meaning): font Georgia, size 24, plainText, collapsed, description, excludeFromSearch
+      const setVal = (sel, v) => {
+        const el = document.querySelector(sel);
+        el.value = v;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      setVal('#anki-fields-mgr-dlg #fm-font', 'Georgia');
+      setVal('#anki-fields-mgr-dlg #fm-size', '24');
+      setVal('#anki-fields-mgr-dlg #fm-desc', '中文解釋欄位');
+      document.querySelector('#anki-fields-mgr-dlg #fm-plaintext').click();
+      document.querySelector('#anki-fields-mgr-dlg #fm-collapsed').click();
+      document.querySelector('#anki-fields-mgr-dlg #fm-exclude').click();
+      // Select index 1 (Term) and set as sortf
+      document.querySelector('#anki-fields-mgr-dlg [data-fld-idx="1"]').click();
+      const sortCb = document.querySelector('#anki-fields-mgr-dlg #fm-sortf');
+      if (!sortCb.checked) sortCb.click();
+
+      document.querySelector('#anki-fields-mgr-dlg #fm-save').click();
+      await new Promise((r) => setTimeout(r, 450));
+
+      const snapsAfter = (await window.__ANKI_LIST_AUTO_BACKUPS__()).length;
+      const afterC1Model = await db.models.get(customMid);
+      const afterC1Note = await db.notes.get(now + 100);
+
+      // Verify Undo reverts both model & note, and Redo reapplies
+      await window.__ANKI_UNDO__();
+      const afterUndoModel = await db.models.get(customMid);
+      const afterUndoNote = await db.notes.get(now + 100);
+      await window.__ANKI_REDO__();
+      const afterRedoModel = await db.models.get(customMid);
+      const afterRedoNote = await db.notes.get(now + 100);
+
+      // C2: Open real Template Editor Live Preview on customMid -> verify matches window.__ANKI_RENDER_CARD__
+      await nt.openTemplateEditorDialog(customMid);
+      await new Promise((r) => setTimeout(r, 180));
+      const noteSrcSel = document.querySelector('#anki-tpl-editor-dlg #te-note-src');
+      noteSrcSel.value = String(now + 100);
+      noteSrcSel.dispatchEvent(new Event('change', { bubbles: true }));
+      const typeAnsInp = document.querySelector('#anki-tpl-editor-dlg #te-type-ans');
+      typeAnsInp.value = '光合作用';
+      typeAnsInp.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 180));
+
+      const previewFrontHtml = document.querySelector('#anki-tpl-editor-dlg #te-preview-front').innerHTML;
+      const previewBackHtml = document.querySelector('#anki-tpl-editor-dlg #te-preview-back').innerHTML;
+      const directBack = await window.__ANKI_RENDER_CARD__({
+        model: afterRedoModel,
+        note: afterRedoNote,
+        cardOrd: 0,
+        isAnswer: true,
+        userAnswer: '光合作用',
+        deckName: '預覽牌組'
+      });
+      document.querySelector('#anki-tpl-editor-dlg #te-cancel').click();
+
+      // C2 Cloze live preview check
+      await nt.openTemplateEditorDialog(clozeMid);
+      await new Promise((r) => setTimeout(r, 180));
+      const clozeFrontHtml = document.querySelector('#anki-tpl-editor-dlg #te-preview-front').innerHTML;
+      const clozeBackHtml = document.querySelector('#anki-tpl-editor-dlg #te-preview-back').innerHTML;
+      document.querySelector('#anki-tpl-editor-dlg #te-cancel').click();
+
+      // C3: Create 2 notes using built-in "Basic (optional reversed card)":
+      //     Note 1: blank Add Reverse -> 1 card; Note 2: filled Add Reverse -> 2 cards
+      const n1 = await nt.createNoteWithConditionalCards(db, {
+        model: optModel,
+        deckId,
+        flds: ['Hello', '你好', ''],
+        guid: 'guid_optrev_1card',
+        nowMs: now + 500,
+        skipSnapshot: true
+      });
+      const n2 = await nt.createNoteWithConditionalCards(db, {
+        model: optModel,
+        deckId,
+        flds: ['Goodbye', '再見', 'y'],
+        guid: 'guid_optrev_2card',
+        nowMs: now + 600,
+        skipSnapshot: true
+      });
+
+      // Verify full JSON snapshot round-trip preserves 100% of C1 extended attributes (sortf, font, size, plainText, collapsed, description, excludeFromSearch)
+      const jsonSnapRes = await window.__ANKI_CREATE_AUTO_BACKUP__('OrderC驗證快照', { includeMedia: false });
+
+      // Round-trip via .apkg: Export -> Clear -> Import (capture via Share Sheet)
+      const cSharedFiles = [];
+      window.__ANKI_FORCE_SHARE_SHEET__ = true;
+      Object.defineProperty(navigator, 'canShare', { configurable: true, value: (d) => !!(d && d.files && d.files.length) });
+      Object.defineProperty(navigator, 'share', { configurable: true, value: async (d) => { cSharedFiles.push(d.files[0]); } });
+      await window.__ANKI_EXPORT_APKG__({ deckId, includeSubdecks: true, includeScheduling: true, includeMedia: false, extension: '.apkg' });
+      await new Promise((r) => setTimeout(r, 120));
+      const cShareBtn = document.getElementById('ss-share-btn');
+      if (!cShareBtn) throw new Error('Share sheet did not appear for Order C .apkg export');
+      cShareBtn.click();
+      await new Promise((r) => setTimeout(r, 150));
+      const apkgFile = cSharedFiles.shift();
+      if (!apkgFile) throw new Error('Order C .apkg file was not captured');
+      await db.decks.clear(); await db.models.clear(); await db.notes.clear();
+      await db.cards.clear(); await db.reviewLogs.clear(); await db.media.clear();
+      await window.__ANKI_IMPORT_APKG__(apkgFile);
+
+      const rtModels = await db.models.toArray();
+      const rtNotes = await db.notes.toArray();
+      const rtCards = await db.cards.toArray();
+      const rtCustomModel = rtModels.find((m) => m.name === 'C1自訂筆記類型');
+      const rtCustomNote = rtNotes.find((n) => n.guid === 'guid_c1_note_1');
+      const rtOptModel = rtModels.find((m) => m.name === 'Basic (optional reversed card)');
+      const rtOptNote1 = rtNotes.find((n) => n.guid === 'guid_optrev_1card');
+      const rtOptNote2 = rtNotes.find((n) => n.guid === 'guid_optrev_2card');
+      const rtOpt1Cards = rtOptNote1 ? rtCards.filter((c) => c.nid === rtOptNote1.id) : [];
+      const rtOpt2Cards = rtOptNote2 ? rtCards.filter((c) => c.nid === rtOptNote2.id) : [];
+
+      // Also verify JSON snapshot restore recovers C1 sortf/font/size/plainText/collapsed/description/excludeFromSearch
+      const latestSnaps = await window.__ANKI_LIST_AUTO_BACKUPS__();
+      const verifySnap = latestSnaps.find((s) => s.reason === 'OrderC驗證快照') || latestSnaps[0];
+      if (verifySnap) await window.__ANKI_RESTORE_AUTO_BACKUP__(verifySnap.id);
+      const jsonRestoredModel = (await db.models.toArray()).find((m) => m.name === 'C1自訂筆記類型');
+
+      return {
+        snapsCreated: snapsAfter > snapsBefore,
+        afterC1FldNames: afterC1Model.flds.map((f) => f.name),
+        afterC1Sortf: afterC1Model.sortf,
+        afterC1NoteFlds: afterC1Note.flds,
+        afterC1NoteSfld: afterC1Note.sfld,
+        afterC1Fld0: afterC1Model.flds[0],
+        afterUndoFldNames: afterUndoModel.flds.map((f) => f.name),
+        afterUndoNoteFlds: afterUndoNote.flds,
+        afterRedoFldNames: afterRedoModel.flds.map((f) => f.name),
+        previewFrontHtml,
+        previewBackHtml,
+        previewMatchesProdRenderer: previewBackHtml.trim() === directBack.html.trim(),
+        clozeFrontHtml,
+        clozeBackHtml,
+        n1CardCount: n1.cards.length,
+        n2CardCount: n2.cards.length,
+        rtCustomFldNames: rtCustomModel ? rtCustomModel.flds.map((f) => f.name) : [],
+        rtCustomNoteFlds: rtCustomNote ? rtCustomNote.flds : [],
+        rtOptModelFlds: rtOptModel ? rtOptModel.flds.map((f) => f.name) : [],
+        rtOptModelTmpls: rtOptModel ? rtOptModel.tmpls.map((t) => ({ qfmt: t.qfmt, afmt: t.afmt })) : [],
+        rtOpt1CardCount: rtOpt1Cards.length,
+        rtOpt2CardCount: rtOpt2Cards.length,
+        jsonRestoredSortf: jsonRestoredModel ? jsonRestoredModel.sortf : null,
+        jsonRestoredFld0: jsonRestoredModel ? jsonRestoredModel.flds[0] : null
+      };
+    });
+
+    assert.equal(orderCRes.snapsCreated, true, 'C1 field save must create an auto-snapshot first');
+    assert.deepEqual(orderCRes.afterC1FldNames, ['Meaning', 'Term', 'Note']);
+    assert.equal(orderCRes.afterC1Sortf, 1);
+    assert.deepEqual(orderCRes.afterC1NoteFlds, ['光合作用', 'Photosynthesis', '植物葉綠體']);
+    assert.equal(orderCRes.afterC1NoteSfld, 'Photosynthesis');
+    assert.equal(orderCRes.afterC1Fld0.font, 'Georgia');
+    assert.equal(orderCRes.afterC1Fld0.size, 24);
+    assert.equal(orderCRes.afterC1Fld0.plainText, true);
+    assert.equal(orderCRes.afterC1Fld0.collapsed, true);
+    assert.equal(orderCRes.afterC1Fld0.description, '中文解釋欄位');
+    assert.equal(orderCRes.afterC1Fld0.excludeFromSearch, true);
+    assert.deepEqual(orderCRes.afterUndoFldNames, ['Term', 'Meaning', 'Note'], 'C1 Undo must restore original field order');
+    assert.deepEqual(orderCRes.afterUndoNoteFlds, ['Photosynthesis', '光合作用', '植物葉綠體'], 'C1 Undo must restore note fields');
+    assert.deepEqual(orderCRes.afterRedoFldNames, ['Meaning', 'Term', 'Note'], 'C1 Redo must reapply field order');
+
+    assert.match(orderCRes.previewFrontHtml, /Photosynthesis/, 'C2 preview must render existing note field');
+    assert.match(orderCRes.previewFrontHtml, /植物葉綠體/, 'C2 preview must evaluate {{#Note}} positive conditional');
+    assert.doesNotMatch(orderCRes.previewFrontHtml, /無備註/, 'C2 preview must hide {{^Note}} negative conditional when field is non-empty');
+    assert.match(orderCRes.previewBackHtml, /<hr id="answer">|<hr id=answer>/i, 'C2 preview Back must include FrontSide + <hr id=answer>');
+    assert.equal(orderCRes.previewMatchesProdRenderer, true, 'C2 preview Back HTML must match window.__ANKI_RENDER_CARD__ identically');
+    assert.match(orderCRes.clozeFrontHtml, /\[腦區\]|\[\.\.\.\]/, 'C2 Cloze front preview must render cloze placeholder');
+    assert.match(orderCRes.clozeBackHtml, /海馬迴/, 'C2 Cloze back preview must reveal cloze answer');
+
+    assert.equal(orderCRes.n1CardCount, 1, 'C3 blank Add Reverse must produce 1 card');
+    assert.equal(orderCRes.n2CardCount, 2, 'C3 non-empty Add Reverse must produce 2 cards');
+    assert.deepEqual(orderCRes.rtCustomFldNames, ['Meaning', 'Term', 'Note'], 'Reordered custom note type fields must survive .apkg round-trip');
+    assert.deepEqual(orderCRes.rtCustomNoteFlds, ['光合作用', 'Photosynthesis', '植物葉綠體'], 'Reordered note flds must survive .apkg round-trip');
+    assert.deepEqual(orderCRes.rtOptModelFlds, ['Front', 'Back', 'Add Reverse'], 'C3 fields must survive .apkg round-trip');
+    assert.equal(orderCRes.rtOptModelTmpls.length, 2);
+    assert.equal(orderCRes.rtOptModelTmpls[0].qfmt, '{{Front}}');
+    assert.equal(orderCRes.rtOptModelTmpls[0].afmt, '{{FrontSide}}<hr id=answer>{{Back}}');
+    assert.equal(orderCRes.rtOptModelTmpls[1].qfmt, '{{#Add Reverse}}{{Back}}{{/Add Reverse}}');
+    assert.equal(orderCRes.rtOptModelTmpls[1].afmt, '{{FrontSide}}<hr id=answer>{{Front}}');
+    assert.equal(orderCRes.rtOpt1CardCount, 1, 'C3 1-card note must survive .apkg round-trip');
+    assert.equal(orderCRes.rtOpt2CardCount, 2, 'C3 2-card note must survive .apkg round-trip');
+
+    // JSON backup preserves 100% of C1 extended attributes today (APKG sortf/font/size/extended attrs await C1 R2 bundle patch)
+    assert.equal(orderCRes.jsonRestoredSortf, 1);
+    assert.equal(orderCRes.jsonRestoredFld0.font, 'Georgia');
+    assert.equal(orderCRes.jsonRestoredFld0.size, 24);
+    assert.equal(orderCRes.jsonRestoredFld0.plainText, true);
+    assert.equal(orderCRes.jsonRestoredFld0.collapsed, true);
+    assert.equal(orderCRes.jsonRestoredFld0.description, '中文解釋欄位');
+    assert.equal(orderCRes.jsonRestoredFld0.excludeFromSearch, true);
+
+    assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join('; ')}`);
+    assert.equal(consoleErrors.length, 0, `Unexpected console errors: ${consoleErrors.join('; ')}`);
+    console.log('  ✔ [E2E 5/5] Order C (3.2) Note Types (C1 field reorder/attrs/snapshot/Undo-Redo, C2 live preview via __ANKI_RENDER_CARD__, C3 Basic optional reversed 1-vs-2 cards + .apkg & JSON round-trip)');
+
+    console.log('✅ E2E passed: Round-trip, Q1 6-state Filtered Deck Equivalence + Lost Deck, Q4 White-bg PNG + Undo, Rule 5 zero media blob leak, Phase 5 iPad, Order B (3.3) Editor, and Order C (3.2) Note Types.');
   } finally {
     await browser.close();
     server.close();
